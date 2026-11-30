@@ -1,5 +1,7 @@
 menu "K-FSW services"
 
+rsource "Kconfig.warm"
+
 config KFSW_LOG_MIN_LEVEL
 	int "Minimum K-FSW log level"
 	range 0 4
