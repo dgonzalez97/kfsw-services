@@ -4,6 +4,13 @@ set(kfsw_services_sources
     src/log.c
 )
 
+if(CONFIG_KFSW_WARM)
+    list(APPEND kfsw_services_sources src/warm/warm.c src/warm/warm_wire.c src/warm/warm_window.c)
+endif()
+if(CONFIG_KFSW_WARM_CSP)
+    list(APPEND kfsw_services_sources src/warm/warm_csp.c)
+endif()
+
 if(CONFIG_KFSW_LOG_HISTORY)
     list(APPEND kfsw_services_sources src/log_history.c)
 endif()

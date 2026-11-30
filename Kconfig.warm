@@ -1,0 +1,69 @@
+config KFSW_WARM
+	bool "Cooperative warm redundancy policy"
+	help
+	  Pure role transitions and window scheduling. Physical selection, memory
+	  fencing, clock control and boot session provisioning belong to callers.
+
+config KFSW_WARM_CSP
+	bool "Warm peer snapshots over CSP"
+	depends on KFSW_WARM && KFSW_CSP_KISS_UART
+	help
+	  Caller-polled bounded datagrams on a dedicated, explicitly routed KISS
+	  interface. No automatic CAN fallback or remotely authorized takeover.
+
+if KFSW_WARM_CSP
+
+config KFSW_WARM_CSP_PORT
+	int "Warm peer CSP port"
+	range 7 CSP_PORT_MAX_BIND
+	default 7
+
+config KFSW_WARM_HEARTBEAT_MS
+	int "Peer snapshot interval in milliseconds"
+	range 10 10000
+	default 250
+	help
+	  Simulation timing pending a measured wake and load budget.
+
+config KFSW_WARM_TIMEOUT_MS
+	int "Time without peer workload progress before suspect-safe"
+	range 100 120000
+	default 1000
+
+config KFSW_WARM_HANDOFF_TIMEOUT_MS
+	int "Maximum cooperative handoff duration in milliseconds"
+	range 100 120000
+	default 3000
+
+config KFSW_WARM_PORT_FOLLOW_MASK
+	hex "External ports allowed to follow ownership"
+	default 0
+	help
+	  Zero permits no external port movement. Bit assignments require the
+	  owner's port list and board mapping. This policy does not drive ports.
+
+config KFSW_WARM_WINDOW_MIN_MS
+	int "Earliest external watchdog edge in milliseconds"
+	range 0 120000
+	default 6387
+	help
+	  Illustrative tolerance-safe lower bound for TPS3430 with 150 nF.
+	  No physical watchdog is driven by the policy or CSP adapter.
+
+config KFSW_WARM_WINDOW_MAX_MS
+	int "Latest external watchdog edge in milliseconds"
+	range 1 120000
+	default 10556
+	help
+	  Illustrative tolerance-safe upper bound for TPS3430 with 150 nF,
+	  about 11.7 seconds nominal. Final capacitor and jitter need approval.
+
+config KFSW_WARM_KICK_PERIOD_MS
+	int "Scheduled watchdog wake and check period in milliseconds"
+	range 1 120000
+	default 8500
+	help
+	  Anchored to the last actual feed. Early wakes never cause early feeds.
+	  The NUCLEO fixture uses its existing 8000 ms internal-watchdog budget.
+
+endif

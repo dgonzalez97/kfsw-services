@@ -11,6 +11,9 @@ static inline void csp_ports_are_distinct(uint8_t port)
 	switch (port) {
 	case CSP_CMP:
 	case CSP_PING:
+#if CONFIG_KFSW_WARM_CSP
+	case CONFIG_KFSW_WARM_CSP_PORT:
+#endif
 #if CONFIG_KFSW_REMEXEC
 	case CONFIG_KFSW_REMEXEC_CSP_PORT:
 #endif
