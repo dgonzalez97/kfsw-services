@@ -13,15 +13,21 @@
 #include <kfsw/platform/time.h>
 #include <kfsw/services/command.h>
 #include <kfsw/services/fbo.h>
+#if CONFIG_KFSW_FBO_SCHEDULE_PERSIST
+#include <zephyr/fs/fs.h>
+#include <kfsw/platform/storage.h>
+#include <kfsw/services/snapshot.h>
+#endif
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_FBO
 #include <kfsw/services/log.h>
 
 #include "fbo_internal.h"
 
 /*
- * Time-tagged releases. The queue lives in RAM only: a reset clears it,
- * because a queue that outlives a reset while its clock may have jumped fires
- * at the wrong time with nobody watching.
+ * Time-tagged releases. The queue lives in RAM, and with
+ * CONFIG_KFSW_FBO_SCHEDULE_PERSIST every change is also saved before it takes
+ * effect, so a reset leaves a record of what was asked for and what already
+ * ran.
  *
  * A relative entry is due against the monotonic clock, so it is right on a
  * node that was never told the time and a wall clock step does not move it. An
@@ -56,6 +62,50 @@ static int last_error;
  */
 static char add_text[KFSW_COMMAND_MAX_ARGS][KFSW_COMMAND_MAX_TEXT_SIZE + 1U];
 static char release_text[KFSW_COMMAND_MAX_ARGS][KFSW_COMMAND_MAX_TEXT_SIZE + 1U];
+
+#if CONFIG_KFSW_FBO_SCHEDULE_PERSIST
+/*
+ * The saved queue: a header, one fixed-size record per occupied slot, then a
+ * CRC32 of everything before it. Big-endian throughout. It is written one
+ * entry at a time, so the queue is never copied whole into RAM.
+ */
+#define RECORD_PATH KFSW_STORAGE_MOUNT_POINT KFSW_FBO_SCHEDULE_FILE
+#define RECORD_TEMPORARY_PATH KFSW_STORAGE_MOUNT_POINT "/fbo-schedule.tmp"
+#define RECORD_VERSION 1U
+#define RECORD_CRC_SIZE 4U
+
+static const uint8_t record_magic[4] = {'K', 'F', 'S', 'Q'};
+
+enum record_header_field {
+	HEADER_VERSION = 4,
+	HEADER_COUNT = 5,
+	HEADER_ENTRY_SIZE = 6,
+	HEADER_SIZE = 8,
+};
+
+enum record_entry_field {
+	FIELD_SLOT = 0,
+	FIELD_KIND = 1,
+	FIELD_STATUS = 2,
+	FIELD_COMMAND_STATUS = 3,
+	FIELD_NODE = 4,
+	FIELD_COMMAND_ID = 6,
+	FIELD_DUE_UTC = 8,
+	FIELD_RELEASED_UTC = 16,
+	FIELD_DELAY_S = 24,
+	FIELD_CONTENT_HASH = 28,
+	FIELD_RESULT = 32,
+	FIELD_LINE = 36,
+};
+
+#define RECORD_ENTRY_SIZE (FIELD_LINE + KFSW_FBO_SCHEDULE_LINE_MAX)
+
+BUILD_ASSERT(CONFIG_KFSW_FBO_SCHEDULE_ENTRIES <= UINT8_MAX, "a slot is one byte in the record");
+
+/* Used under the queue lock only. */
+static uint8_t record_entry[RECORD_ENTRY_SIZE];
+static uint32_t save_failures;
+#endif
 
 static size_t tokenise(char *text, char **tokens, size_t max)
 {
@@ -158,6 +208,242 @@ static bool live(const struct slot *slot)
 {
 	return slot->used && ((slot->entry.status == KFSW_FBO_ENTRY_SCHEDULED) ||
 			      (slot->entry.status == KFSW_FBO_ENTRY_RUNNING));
+}
+
+#if CONFIG_KFSW_FBO_SCHEDULE_PERSIST
+static void encode(const struct slot *slot, uint8_t *out)
+{
+	const struct kfsw_fbo_schedule_entry *entry = &slot->entry;
+
+	memset(out, 0, RECORD_ENTRY_SIZE);
+	out[FIELD_SLOT] = (uint8_t)entry->index;
+	out[FIELD_KIND] = entry->kind;
+	out[FIELD_STATUS] = entry->status;
+	out[FIELD_COMMAND_STATUS] = entry->command_status;
+	sys_put_be16(entry->node, &out[FIELD_NODE]);
+	sys_put_be16(entry->command_id, &out[FIELD_COMMAND_ID]);
+	sys_put_be64((uint64_t)entry->due_utc, &out[FIELD_DUE_UTC]);
+	sys_put_be64((uint64_t)entry->released_utc, &out[FIELD_RELEASED_UTC]);
+	sys_put_be32(entry->delay_s, &out[FIELD_DELAY_S]);
+	sys_put_be32(entry->content_hash, &out[FIELD_CONTENT_HASH]);
+	sys_put_be32((uint32_t)entry->result, &out[FIELD_RESULT]);
+	strcpy((char *)&out[FIELD_LINE], entry->line);
+}
+
+/* Restore one entry into its slot. The whole record is checked by the caller. */
+static int decode(const uint8_t *in)
+{
+	const char *line = (const char *)&in[FIELD_LINE];
+	size_t index = in[FIELD_SLOT];
+	struct slot *slot;
+
+	if ((index >= ARRAY_SIZE(slots)) || slots[index].used) {
+		return -EBADMSG;
+	}
+	if ((in[FIELD_KIND] > KFSW_FBO_TIME_ABSOLUTE) ||
+	    (in[FIELD_STATUS] > KFSW_FBO_ENTRY_DROPPED)) {
+		return -EBADMSG;
+	}
+	if ((line[0] == '\0') || (memchr(line, '\0', KFSW_FBO_SCHEDULE_LINE_MAX) == NULL)) {
+		return -EBADMSG;
+	}
+	slot = &slots[index];
+	memset(slot, 0, sizeof(*slot));
+	strcpy(slot->entry.line, line);
+	slot->entry.index = (uint16_t)index;
+	slot->entry.kind = in[FIELD_KIND];
+	slot->entry.status = in[FIELD_STATUS];
+	slot->entry.command_status = in[FIELD_COMMAND_STATUS];
+	slot->entry.node = sys_get_be16(&in[FIELD_NODE]);
+	slot->entry.command_id = sys_get_be16(&in[FIELD_COMMAND_ID]);
+	slot->entry.due_utc = (int64_t)sys_get_be64(&in[FIELD_DUE_UTC]);
+	slot->entry.released_utc = (int64_t)sys_get_be64(&in[FIELD_RELEASED_UTC]);
+	slot->entry.delay_s = sys_get_be32(&in[FIELD_DELAY_S]);
+	slot->entry.content_hash = sys_get_be32(&in[FIELD_CONTENT_HASH]);
+	slot->entry.result = (int)(int32_t)sys_get_be32(&in[FIELD_RESULT]);
+	slot->used = true;
+	return 0;
+}
+
+/* Save the queue as it stands, with the queue lock held. */
+static int save(void)
+{
+	uint8_t header[HEADER_SIZE] = {0};
+	uint8_t trailer[RECORD_CRC_SIZE];
+	struct fs_file_t file;
+	uint32_t crc;
+	int result;
+
+	memcpy(header, record_magic, sizeof(record_magic));
+	header[HEADER_VERSION] = RECORD_VERSION;
+	for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
+		header[HEADER_COUNT] += slots[index].used ? 1U : 0U;
+	}
+	sys_put_be16(RECORD_ENTRY_SIZE, &header[HEADER_ENTRY_SIZE]);
+
+	result = kfsw_snapshot_begin(&file, RECORD_TEMPORARY_PATH);
+	if (result == 0) {
+		crc = crc32_ieee(header, sizeof(header));
+		result = kfsw_snapshot_append(&file, header, sizeof(header));
+		for (size_t index = 0U; (result == 0) && (index < ARRAY_SIZE(slots)); index++) {
+			if (!slots[index].used) {
+				continue;
+			}
+			encode(&slots[index], record_entry);
+			crc = crc32_ieee_update(crc, record_entry, sizeof(record_entry));
+			result = kfsw_snapshot_append(&file, record_entry, sizeof(record_entry));
+		}
+		if (result == 0) {
+			sys_put_be32(crc, trailer);
+			result = kfsw_snapshot_append(&file, trailer, sizeof(trailer));
+		}
+		result = kfsw_snapshot_finish(&file, RECORD_PATH, RECORD_TEMPORARY_PATH, result);
+	}
+	if (result != 0) {
+		if (save_failures < UINT32_MAX) {
+			save_failures++;
+		}
+		kfsw_log_error("FBO: the queue was not saved (%d)", result);
+	}
+	return result;
+}
+
+static int read_exact(struct fs_file_t *file, uint8_t *data, size_t size)
+{
+	ssize_t read = fs_read(file, data, size);
+
+	if (read < 0) {
+		return (int)read;
+	}
+	return ((size_t)read == size) ? 0 : -EBADMSG;
+}
+
+static bool header_is_good(const uint8_t *header)
+{
+	return (memcmp(header, record_magic, sizeof(record_magic)) == 0) &&
+	       (header[HEADER_VERSION] == RECORD_VERSION) &&
+	       (header[HEADER_COUNT] <= ARRAY_SIZE(slots)) &&
+	       (sys_get_be16(&header[HEADER_ENTRY_SIZE]) == RECORD_ENTRY_SIZE);
+}
+
+/* Fill the empty queue from the record; on any fault, leave it empty. */
+static int load(void)
+{
+	uint8_t header[HEADER_SIZE];
+	/* One byte past the CRC, so anything after it shows as damage too. */
+	uint8_t trailer[RECORD_CRC_SIZE + 1U];
+	struct fs_file_t file;
+	ssize_t read;
+	uint32_t crc;
+	int result;
+
+	fs_file_t_init(&file);
+	result = fs_open(&file, RECORD_PATH, FS_O_READ);
+	if (result == -ENOENT) {
+		return 0;
+	}
+	if (result != 0) {
+		return result;
+	}
+	result = read_exact(&file, header, sizeof(header));
+	if ((result == 0) && !header_is_good(header)) {
+		result = -EBADMSG;
+	}
+	crc = crc32_ieee(header, sizeof(header));
+	for (uint8_t entry = 0U; (result == 0) && (entry < header[HEADER_COUNT]); entry++) {
+		result = read_exact(&file, record_entry, sizeof(record_entry));
+		if (result == 0) {
+			crc = crc32_ieee_update(crc, record_entry, sizeof(record_entry));
+			result = decode(record_entry);
+		}
+	}
+	if (result == 0) {
+		read = fs_read(&file, trailer, sizeof(trailer));
+		if (read < 0) {
+			result = (int)read;
+		} else if ((read != RECORD_CRC_SIZE) || (sys_get_be32(trailer) != crc)) {
+			result = -EBADMSG;
+		}
+	}
+	(void)fs_close(&file);
+	if (result != 0) {
+		memset(slots, 0, sizeof(slots));
+	}
+	return result;
+}
+
+/*
+ * What a reset did to each entry. PROVISIONAL policy, see the Kconfig help.
+ * Absolute entries are left alone: the sweep runs them once the clock is set,
+ * or reports them overdue past the latency buffer, the same as without a reset.
+ */
+static bool settle_after_reset(void)
+{
+	bool changed = false;
+
+	for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
+		struct kfsw_fbo_schedule_entry *entry = &slots[index].entry;
+
+		if (!slots[index].used) {
+			continue;
+		}
+		if (entry->status == KFSW_FBO_ENTRY_RUNNING) {
+			/* Its command may have taken effect, so it is never released again. */
+			entry->status = KFSW_FBO_ENTRY_FAILED;
+			entry->command_status = KFSW_COMMAND_OUTCOME_UNKNOWN;
+			entry->result = -EINTR;
+			kfsw_log_error("FBO: entry %u was running at reset; not released again",
+				       (unsigned int)index);
+			kfsw_fbo_note(KFSW_FBO_EVENT_INTERRUPTED, KFSW_EVENT_ERROR,
+				      (uint16_t)index);
+			changed = true;
+		} else if ((entry->status == KFSW_FBO_ENTRY_SCHEDULED) &&
+			   (entry->kind == KFSW_FBO_TIME_RELATIVE)) {
+			/* Its deadline was on the monotonic clock the reset started again. */
+			entry->status = KFSW_FBO_ENTRY_DROPPED;
+			entry->result = -EINTR;
+			kfsw_log_warning("FBO: relative entry %u dropped at reset",
+					 (unsigned int)index);
+			kfsw_fbo_note(KFSW_FBO_EVENT_DROPPED, KFSW_EVENT_WARNING, (uint16_t)index);
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+int kfsw_fbo_schedule_reload(void)
+{
+	int result;
+
+	k_mutex_lock(&queue_lock, K_FOREVER);
+	memset(slots, 0, sizeof(slots));
+	result = load();
+	if (result != 0) {
+		kfsw_log_warning("FBO: the saved queue was ignored (%d)", result);
+		kfsw_fbo_note(KFSW_FBO_EVENT_RECORD_IGNORED, KFSW_EVENT_WARNING, 0U);
+	} else if (settle_after_reset()) {
+		(void)save();
+	}
+	k_mutex_unlock(&queue_lock);
+	return result;
+}
+#else
+static int save(void)
+{
+	return 0;
+}
+#endif
+
+/*
+ * Only an absolute entry is ever released from a saved record, so only a
+ * change to one has to be saved before it takes effect. A relative entry is
+ * dropped by a reset anyway, and keeps working in RAM when storage fails.
+ */
+static int save_for(const struct slot *slot)
+{
+	int result = save();
+
+	return (slot->entry.kind == KFSW_FBO_TIME_ABSOLUTE) ? result : 0;
 }
 
 static uint32_t latency_floor_s(void)
@@ -284,6 +570,13 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 		target->entry.due_utc = when;
 	}
 	target->used = true;
+	outcome = save_for(target);
+	if (outcome != 0) {
+		memset(target, 0, sizeof(*target));
+		refusals++;
+		k_mutex_unlock(&queue_lock);
+		return outcome;
+	}
 	*index = (uint16_t)free_slot;
 	k_mutex_unlock(&queue_lock);
 
@@ -307,6 +600,10 @@ int kfsw_fbo_schedule_cancel(uint16_t index)
 		outcome = -EALREADY;
 	} else {
 		slots[index].entry.status = KFSW_FBO_ENTRY_CANCELLED;
+		outcome = save_for(&slots[index]);
+		if (outcome != 0) {
+			slots[index].entry.status = KFSW_FBO_ENTRY_SCHEDULED;
+		}
 	}
 	k_mutex_unlock(&queue_lock);
 	return outcome;
@@ -314,22 +611,39 @@ int kfsw_fbo_schedule_cancel(uint16_t index)
 
 int kfsw_fbo_schedule_clear(void)
 {
+	bool dropping[ARRAY_SIZE(slots)] = {false};
+	bool absolute_waiting = false;
 	int dropped = 0;
+	int outcome;
 
 	k_mutex_lock(&queue_lock, K_FOREVER);
 	for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
-		if (!slots[index].used) {
-			continue;
-		}
 		/* A release in flight keeps its slot until it reports. */
-		if (slots[index].entry.status == KFSW_FBO_ENTRY_RUNNING) {
+		if (!slots[index].used || (slots[index].entry.status == KFSW_FBO_ENTRY_RUNNING)) {
 			continue;
 		}
-		memset(&slots[index], 0, sizeof(slots[index]));
+		absolute_waiting |= (slots[index].entry.kind == KFSW_FBO_TIME_ABSOLUTE) &&
+				    (slots[index].entry.status == KFSW_FBO_ENTRY_SCHEDULED);
+		slots[index].used = false;
+		dropping[index] = true;
 		dropped++;
 	}
+	outcome = (dropped > 0) ? save() : 0;
+	if (!absolute_waiting) {
+		outcome = 0;
+	}
+	for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
+		if (!dropping[index]) {
+			continue;
+		}
+		if (outcome != 0) {
+			slots[index].used = true;
+		} else {
+			memset(&slots[index], 0, sizeof(slots[index]));
+		}
+	}
 	k_mutex_unlock(&queue_lock);
-	return dropped;
+	return (outcome != 0) ? outcome : dropped;
 }
 
 /* Seconds still to wait, 0 once due or once the entry is no longer waiting. */
@@ -395,6 +709,9 @@ int kfsw_fbo_schedule_get_status(struct kfsw_fbo_schedule_status *status)
 	status->clock_steps = clock_steps;
 	status->last_error = last_error;
 	status->clock_set = utc_ok;
+#if CONFIG_KFSW_FBO_SCHEDULE_PERSIST
+	status->save_failures = save_failures;
+#endif
 	status->hash = queue_hash();
 	for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
 		const struct slot *slot = &slots[index];
@@ -430,6 +747,9 @@ int kfsw_fbo_schedule_get_status(struct kfsw_fbo_schedule_status *status)
 			break;
 		case KFSW_FBO_ENTRY_OVERDUE:
 			status->overdue++;
+			break;
+		case KFSW_FBO_ENTRY_DROPPED:
+			status->dropped++;
 			break;
 		default:
 			status->cancelled++;
@@ -481,6 +801,18 @@ static void release(size_t index, bool utc_ok, int64_t utc)
 	if (releases < UINT32_MAX) {
 		releases++;
 	}
+	/* Saved as running before the command runs. Released with nothing saved,
+	 * a reset during the command would release it a second time. */
+	outcome = save_for(&slots[index]);
+	if (outcome != 0) {
+		slots[index].entry.status = KFSW_FBO_ENTRY_FAILED;
+		slots[index].entry.result = outcome;
+		last_error = outcome;
+		k_mutex_unlock(&queue_lock);
+		kfsw_log_error("FBO: entry %u not released, its start was not saved (%d)",
+			       (unsigned int)index, outcome);
+		return;
+	}
 	entry = slots[index].entry;
 	k_mutex_unlock(&queue_lock);
 
@@ -502,6 +834,8 @@ static void release(size_t index, bool utc_ok, int64_t utc)
 	} else {
 		slots[index].entry.status = KFSW_FBO_ENTRY_COMPLETED;
 	}
+	/* Best effort: if this is lost, a reset reports the entry as cut short. */
+	(void)save();
 	k_mutex_unlock(&queue_lock);
 	if (failed) {
 		kfsw_log_error("FBO: entry %u released %s and failed (%d)", (unsigned int)index,
@@ -534,9 +868,14 @@ static void sweep(bool utc_ok, int64_t utc)
 	int64_t mono = (int64_t)kfsw_time_monotonic_ms();
 	unsigned int released = 0U;
 
+	/* A reloaded entry can be due before startup has registered its command. */
+	if (!kfsw_command_is_initialized()) {
+		return;
+	}
 	while (released < CONFIG_KFSW_FBO_SCHEDULE_BURST) {
 		size_t candidate = ARRAY_SIZE(slots);
 		int64_t earliest = 0;
+		bool marked = false;
 
 		k_mutex_lock(&queue_lock, K_FOREVER);
 		for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
@@ -559,6 +898,7 @@ static void sweep(bool utc_ok, int64_t utc)
 						 (unsigned int)index, (long long)lateness);
 				kfsw_fbo_note(KFSW_FBO_EVENT_OVERDUE, KFSW_EVENT_ERROR,
 					      (uint16_t)index);
+				marked = true;
 				continue;
 			}
 			/* Earliest due first, so release order follows time order. */
@@ -566,6 +906,10 @@ static void sweep(bool utc_ok, int64_t utc)
 				candidate = index;
 				earliest = lateness;
 			}
+		}
+		if (marked) {
+			/* Best effort: a lost mark is made again after a reset. */
+			(void)save();
 		}
 		k_mutex_unlock(&queue_lock);
 		if (candidate == ARRAY_SIZE(slots)) {
@@ -631,5 +975,10 @@ K_THREAD_DEFINE(kfsw_fbo_schedule_thread, CONFIG_KFSW_FBO_SCHEDULE_STACK_SIZE, s
 
 void kfsw_fbo_schedule_init(void)
 {
+#if CONFIG_KFSW_FBO_SCHEDULE_PERSIST
+	if (kfsw_storage_is_ready()) {
+		(void)kfsw_fbo_schedule_reload();
+	}
+#endif
 	k_thread_start(kfsw_fbo_schedule_thread);
 }

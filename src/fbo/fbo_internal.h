@@ -13,6 +13,12 @@
 #define KFSW_FBO_EVENT_OVERDUE 5U
 #define KFSW_FBO_EVENT_CLOCK_STEP 6U
 #define KFSW_FBO_EVENT_INTERLEAVED 7U
+/* A relative entry was waiting when the node reset; it will not run. */
+#define KFSW_FBO_EVENT_DROPPED 8U
+/* A release was running when the node reset; it will not run again. */
+#define KFSW_FBO_EVENT_INTERRUPTED 9U
+/* The saved queue could not be read and was ignored. */
+#define KFSW_FBO_EVENT_RECORD_IGNORED 10U
 
 /** Read the same UTC clock used by local clock set/get. */
 int kfsw_fbo_clock_seconds(int64_t *seconds);
@@ -35,7 +41,16 @@ void kfsw_fbo_note(uint16_t id, enum kfsw_event_severity severity, uint16_t deta
 /** Check the scheduler latency range and current command timeout floor without applying it. */
 int kfsw_fbo_schedule_check_latency_s(uint32_t seconds);
 
-/** Start the release thread. Called once from kfsw_fbo_init(). */
+#if CONFIG_KFSW_FBO_SCHEDULE_PERSIST
+/**
+ * Empty the queue and load the saved one, settling what a reset did to each
+ * entry. Returns 0, also when nothing was saved, or a negative errno when the
+ * record was refused and the queue left empty.
+ */
+int kfsw_fbo_schedule_reload(void);
+#endif
+
+/** Load the saved queue and start the release thread. Called once from kfsw_fbo_init(). */
 void kfsw_fbo_schedule_init(void);
 
 #endif

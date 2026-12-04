@@ -953,8 +953,21 @@ config KFSW_FBO_SCHEDULE_ENTRIES
 	range 1 32
 	default 8
 	help
-	  Fixed array, so this is RAM spent whether entries exist or not. The
-	  queue is volatile: a reset clears it.
+	  Fixed array, so this is RAM spent whether entries exist or not.
+
+config KFSW_FBO_SCHEDULE_PERSIST
+	bool "Keep the time-tagged queue across a reset"
+	depends on KFSW_FBO
+	default y
+	help
+	  Save the queue to /kfsw/fbo-schedule.dat on every change, and read it
+	  back at boot. An absolute entry is saved as running before its
+	  command runs, so a reset never releases it twice; a change to one that
+	  cannot be saved is refused. PROVISIONAL policy for what
+	  a reset does: a waiting relative entry is dropped and reported; a
+	  waiting absolute entry runs if it is no more than the latency buffer
+	  late and reports overdue otherwise; a running entry is failed with its
+	  outcome unknown. Without this a reset clears the queue.
 
 config KFSW_FBO_SCHEDULE_LATENCY_S
 	int "Latency buffer in seconds"
