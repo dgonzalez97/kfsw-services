@@ -720,7 +720,7 @@ config KFSW_HEALTH_TIMING_SAMPLES
 # The supervisor diagnoses the system workqueue, so the queue must be
 # preemptible and below it (checked at build time in health.c).
 configdefault SYSTEM_WORKQUEUE_PRIORITY
-	default 3 if KFSW_HEALTH_QUEUE_HEARTBEAT
+	default 2 if KFSW_HEALTH_QUEUE_HEARTBEAT
 
 config KFSW_HEALTH_SLOTS
 	bool "Per-component health parameters"

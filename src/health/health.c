@@ -612,6 +612,13 @@ int kfsw_health_startup_begin(uint8_t stage_id, const char *name, uint32_t budge
 
 	k_mutex_lock(&health_lock, K_FOREVER);
 	now = kfsw_time_monotonic_ms();
+	/* The supervisor's first evaluation may already have latched the first
+	 * stage's budget (the budget includes the takeover wait): never report
+	 * success over a latched failure. */
+	if ((result == 0) && (startup.phase == PHASE_FAILED)) {
+		k_mutex_unlock(&health_lock);
+		return -ETIMEDOUT;
+	}
 #if CONFIG_KFSW_HEALTH_TIMING
 	timing.takeover_ms = (uint32_t)(now - startup.startup_start_ms);
 #endif
