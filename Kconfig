@@ -46,7 +46,7 @@ config KFSW_LOG_HISTORY
 	  from Zephyr and drivers is not included.
 
 config KFSW_LOG_HISTORY_DEPTH
-	int "Retained log messages"
+	int "Ordinary retained log messages"
 	depends on KFSW_LOG_HISTORY
 	range 1 128
 	default 32
@@ -355,12 +355,13 @@ config KFSW_EVENT
 if KFSW_EVENT
 
 config KFSW_EVENT_RING_DEPTH
-	int "Recorded events held in memory"
+	int "Ordinary events held in memory"
 	range 8 256
 	default 32
 	help
-	  When the ring is full the oldest record is overwritten and the
-	  overwritten counter increases.
+	  When the ordinary pool is full its oldest record is replaced and
+	  the overwritten counter increases. Boot and fault reservations are
+	  additional capacity that ordinary traffic cannot use.
 
 config KFSW_JOURNAL
 	bool "Persistent boot and important-event journal"
@@ -371,13 +372,13 @@ config KFSW_JOURNAL
 	  Writes run on a worker; unflushed records are lost on power failure.
 
 config KFSW_JOURNAL_CAPACITY
-	int "Journal records retained on disk"
+	int "Ordinary journal records retained on disk"
 	depends on KFSW_JOURNAL
 	range 8 256
 	default 128
 
 config KFSW_JOURNAL_QUEUE_DEPTH
-	int "Journal event queue depth"
+	int "Ordinary journal event queue depth"
 	depends on KFSW_JOURNAL
 	range 4 64
 	default 16
@@ -1406,3 +1407,40 @@ config KFSW_REMEXEC_SERVER_PRIORITY
 endif # KFSW_REMEXEC
 
 endmenu
+
+config KFSW_EVENT_EVIDENCE_DEPTH
+	int "Additional event fault/recovery records"
+	depends on KFSW_EVENT
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four records for the explicit fault and
+	  recovery set. Its oldest record is replaced when this pool fills.
+	  PROVISIONAL boot reservations: one reset and one lastwords slot,
+	  independent of each other and of the fault pool. These slots are
+	  additional to ordinary capacity, including at minimum ordinary depth.
+
+config KFSW_JOURNAL_EVIDENCE_DEPTH
+	int "Additional journal fault/recovery records"
+	depends on KFSW_JOURNAL
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four records for the explicit fault and
+	  recovery set in both the admission queue and durable store. A full
+	  queue refuses incoming evidence; disk rotation replaces the oldest
+	  fault record. PROVISIONAL boot reservations: one reset and one
+	  lastwords slot, independent of each other and of the fault pool.
+	  These are additional to ordinary capacity even at its minimum depth.
+
+config KFSW_LOG_HISTORY_EVIDENCE_DEPTH
+	int "Additional log fault/recovery records"
+	depends on KFSW_LOG_HISTORY
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four explicitly captured fault and recovery
+	  messages. Its oldest record is replaced when this pool fills.
+	  PROVISIONAL boot reservations: one reset and one lastwords slot,
+	  independent of each other and of the fault pool. These slots are
+	  additional to ordinary capacity, including at minimum ordinary depth.

@@ -6,7 +6,7 @@
 #include <kfsw/services/log_history.h>
 
 #define KFSW_LOG_RETAINED_MAGIC 0x4B464C48UL /* "KFLH" */
-#define KFSW_LOG_RETAINED_VERSION 2U
+#define KFSW_LOG_RETAINED_VERSION 3U
 
 /*
  * Where the reader picks up. Kept beside the records so a reset that preserves
@@ -20,6 +20,8 @@ struct kfsw_log_retained_header {
 	/* Packages point into the image, so a ring left by another image is not served. */
 	uint32_t image;
 	uint64_t next_sequence;
+	uint32_t overwritten;
+	uint32_t protected_overwritten;
 	uint32_t crc;
 };
 
@@ -28,7 +30,7 @@ struct kfsw_log_retained_header {
  * for the console, is the fallback when the package does not fit.
  */
 void kfsw_log_history_append(uint8_t module, uint8_t severity, const char *format, va_list args,
-			     const char *text, bool truncated);
+			     const char *text, bool truncated, enum kfsw_log_evidence evidence);
 
 #if CONFIG_ZTEST
 /** The image identity a valid retained header carries. */

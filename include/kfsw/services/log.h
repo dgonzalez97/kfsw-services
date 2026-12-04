@@ -99,6 +99,17 @@ void kfsw_log_write(uint8_t module, uint8_t severity, const char *format, ...)
  * Called through kfsw_log_marker(), not directly.
  */
 void kfsw_log_write_marker(uint8_t module, const char *format, ...) KFSW_LOG_PRINTF_LIKE(2, 3);
+/** Explicit evidence classes; ordinary log severity does not grant protection. */
+enum kfsw_log_evidence {
+	KFSW_LOG_ORDINARY,
+	KFSW_LOG_RESET,
+	KFSW_LOG_LASTWORDS,
+	KFSW_LOG_FAULT,
+};
+
+/** Write explicitly protected evidence, bypassing runtime filters like a marker. */
+void kfsw_log_write_evidence(uint8_t module, uint8_t severity, enum kfsw_log_evidence evidence,
+			     const char *format, ...) KFSW_LOG_PRINTF_LIKE(4, 5);
 
 /** Write a marker under the calling file's KFSW_LOG_MODULE. */
 #define kfsw_log_marker(...) kfsw_log_write_marker(KFSW_LOG_MODULE, __VA_ARGS__)

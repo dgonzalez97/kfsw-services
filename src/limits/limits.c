@@ -629,9 +629,10 @@ static bool release(const struct kfsw_limits_rule *rule)
 	state.last_fired_ms = (uint32_t)MIN(kfsw_time_monotonic_ms(), (uint64_t)UINT32_MAX);
 	k_mutex_unlock(&state_lock);
 
-	kfsw_log_warning("Limits: rule %u fired, %s %s %s, releasing '%s' on node %u", rule->index,
-			 rule->parameter, kfsw_limits_cmp_text(rule->cmp), rule->bound_text,
-			 rule->action, rule->node);
+	kfsw_log_write_evidence(KFSW_LOG_MODULE, 2U, KFSW_LOG_FAULT,
+				"Limits: rule %u fired, %s %s %s, releasing '%s' on node %u",
+				rule->index, rule->parameter, kfsw_limits_cmp_text(rule->cmp),
+				rule->bound_text, rule->action, rule->node);
 	payload[0] = rule->index;
 	sys_put_be16(rule->node, &payload[1]);
 	kfsw_event_emit(KFSW_EVENT_SOURCE_LIMITS, KFSW_EVENT_LIMITS_FIRED, KFSW_EVENT_WARNING,

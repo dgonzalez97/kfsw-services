@@ -74,13 +74,14 @@ void kfsw_boot_service_start(void)
 	/* CI and HIL tests parse these markers. The raw mask is kept because several
 	 * causes can be latched at once.
 	 */
-	kfsw_log_marker("@BOOT sw=%s board=%s image=%s unit=%s reset=0x%08x reset_rc=%d "
-			"reset_cause=%s",
-			KFSW_IMAGE_VERSION, CONFIG_BOARD_TARGET,
-			IS_ENABLED(CONFIG_KFSW_GOLDEN_IMAGE) ? "golden" : "application",
-			(boot_hardware_id[0] != '\0') ? boot_hardware_id : "unknown",
-			(unsigned int)reset_cause, reset_rc,
-			kfsw_platform_reset_cause_name(reset_cause));
+	kfsw_log_write_evidence(KFSW_LOG_MODULE_BOOT, 1U, KFSW_LOG_RESET,
+				"@BOOT sw=%s board=%s image=%s unit=%s reset=0x%08x reset_rc=%d "
+				"reset_cause=%s",
+				KFSW_IMAGE_VERSION, CONFIG_BOARD_TARGET,
+				IS_ENABLED(CONFIG_KFSW_GOLDEN_IMAGE) ? "golden" : "application",
+				(boot_hardware_id[0] != '\0') ? boot_hardware_id : "unknown",
+				(unsigned int)reset_cause, reset_rc,
+				kfsw_platform_reset_cause_name(reset_cause));
 
 	if (kfsw_platform_reset_cause_is_watchdog(reset_cause)) {
 		kfsw_log_warning("Previous run was ended by the watchdog");
@@ -108,9 +109,10 @@ void kfsw_boot_service_start(void)
 
 #if CONFIG_KFSW_LASTWORDS
 	if (boot_lastwords.reason != KFSW_LASTWORDS_NONE) {
-		kfsw_log_warning("Previous run said: %s (detail %u) after %u ms",
-				 kfsw_lastwords_reason_name(boot_lastwords.reason),
-				 boot_lastwords.detail, boot_lastwords.uptime_ms);
+		kfsw_log_write_evidence(KFSW_LOG_MODULE_BOOT, 2U, KFSW_LOG_LASTWORDS,
+					"Previous run said: %s (detail %u) after %u ms",
+					kfsw_lastwords_reason_name(boot_lastwords.reason),
+					boot_lastwords.detail, boot_lastwords.uptime_ms);
 #if CONFIG_KFSW_EVENT
 		{
 			uint8_t payload[13];

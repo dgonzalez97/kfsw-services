@@ -12,6 +12,10 @@
 #include "journal_store.h"
 
 K_MSGQ_DEFINE(events, sizeof(struct kfsw_event_record), CONFIG_KFSW_JOURNAL_QUEUE_DEPTH, 4);
+K_MSGQ_DEFINE(reset_events, sizeof(struct kfsw_event_record), 1, 4);
+K_MSGQ_DEFINE(lastwords_events, sizeof(struct kfsw_event_record), 1, 4);
+K_MSGQ_DEFINE(fault_events, sizeof(struct kfsw_event_record), CONFIG_KFSW_JOURNAL_EVIDENCE_DEPTH,
+	      4);
 K_MUTEX_DEFINE(journal_lock);
 static struct kfsw_journal_store store;
 static struct kfsw_journal_record pending;
@@ -19,6 +23,49 @@ static bool have_pending;
 static bool started;
 static uint64_t boot;
 static atomic_t dropped;
+static atomic_t invalid;
+static atomic_t filtered;
+static atomic_t refused;
+static atomic_t protected_refused;
+
+static void increment(atomic_t *value)
+{
+	atomic_val_t old = atomic_get(value);
+	while ((uint32_t)old != UINT32_MAX) {
+		if (atomic_cas(value, old, (atomic_val_t)((uint32_t)old + 1U))) {
+			return;
+		}
+		old = atomic_get(value);
+	}
+}
+
+static struct k_msgq *event_queue(enum kfsw_event_retention kind)
+{
+	switch (kind) {
+	case KFSW_EVENT_RESET:
+		return &reset_events;
+	case KFSW_EVENT_LASTWORDS:
+		return &lastwords_events;
+	case KFSW_EVENT_FAULT:
+		return &fault_events;
+	default:
+		return &events;
+	}
+}
+
+static int dequeue(struct kfsw_event_record *event)
+{
+	if (k_msgq_get(&reset_events, event, K_NO_WAIT) == 0) {
+		return 0;
+	}
+	if (k_msgq_get(&lastwords_events, event, K_NO_WAIT) == 0) {
+		return 0;
+	}
+	if (k_msgq_get(&fault_events, event, K_NO_WAIT) == 0) {
+		return 0;
+	}
+	return k_msgq_get(&events, event, K_NO_WAIT);
+}
 static atomic_t boot_seen;
 static uint32_t errors;
 static int last_error;
@@ -30,7 +77,17 @@ static int open_store(void)
 	if (store.ready && kfsw_storage_is_ready()) {
 		return 0;
 	}
+	uint64_t next_sequence = store.next_sequence;
+	uint64_t replacement_sequence = store.replacement_sequence;
+	uint8_t replacement_class = store.replacement_class;
+	uint32_t overwritten = store.overwritten;
+	uint32_t protected_overwritten = store.protected_overwritten;
 	result = kfsw_journal_store_open(&store);
+	store.next_sequence = MAX(store.next_sequence, next_sequence);
+	store.replacement_sequence = replacement_sequence;
+	store.replacement_class = replacement_class;
+	store.overwritten = overwritten;
+	store.protected_overwritten = protected_overwritten;
 	if ((result == 0) && (boot == 0U)) {
 		if (store.highest_boot >= UINT64_MAX - 1U) {
 			store.ready = false;
@@ -51,7 +108,8 @@ void kfsw_journal_submit(const struct kfsw_event_record *event)
 	if ((event->payload_size > KFSW_EVENT_MAX_PAYLOAD_SIZE) ||
 	    (event->severity > KFSW_EVENT_CRITICAL) || (event->source < KFSW_EVENT_SOURCE_BOOT) ||
 	    (event->source > KFSW_EVENT_SOURCE_LIMITS)) {
-		atomic_inc(&dropped);
+		increment(&dropped);
+		increment(&invalid);
 		return;
 	}
 	if (event->source == KFSW_EVENT_SOURCE_BOOT) {
@@ -62,11 +120,15 @@ void kfsw_journal_submit(const struct kfsw_event_record *event)
 				return;
 			}
 		}
-	} else if (event->severity < CONFIG_KFSW_JOURNAL_MIN_SEVERITY) {
+	} else if (kfsw_event_retention(event->source, event->id) == KFSW_EVENT_ROUTINE &&
+		   event->severity < CONFIG_KFSW_JOURNAL_MIN_SEVERITY) {
+		increment(&filtered);
 		return;
 	}
-	if (k_msgq_put(&events, event, K_NO_WAIT) != 0) {
-		atomic_inc(&dropped);
+	enum kfsw_event_retention kind = kfsw_event_retention(event->source, event->id);
+	if (k_msgq_put(event_queue(kind), event, K_NO_WAIT) != 0) {
+		increment(kind == KFSW_EVENT_ROUTINE ? &refused : &protected_refused);
+		increment(&dropped);
 		if (boot_bit >= 0) {
 			atomic_clear_bit(&boot_seen, boot_bit);
 		}
@@ -99,10 +161,12 @@ int kfsw_journal_flush(void)
 		return -EACCES;
 	}
 	result = open_store();
-	for (size_t i = 0; (result == 0) && (i < CONFIG_KFSW_JOURNAL_QUEUE_DEPTH); i++) {
+	for (size_t i = 0; (result == 0) && (i < CONFIG_KFSW_JOURNAL_QUEUE_DEPTH + 2 +
+							 CONFIG_KFSW_JOURNAL_EVIDENCE_DEPTH);
+	     i++) {
 		if (!have_pending) {
 			memset(&pending, 0, sizeof(pending));
-			if (k_msgq_get(&events, &pending.event, K_NO_WAIT) != 0) {
+			if (dequeue(&pending.event) != 0) {
 				break;
 			}
 			pending.boot = boot;
@@ -116,7 +180,9 @@ int kfsw_journal_flush(void)
 	}
 	last_error = result;
 	if (result != 0) {
-		errors++;
+		if (errors != UINT32_MAX) {
+			errors++;
+		}
 	}
 	k_mutex_unlock(&journal_lock);
 	return result;
@@ -148,7 +214,9 @@ int kfsw_journal_start(void)
 		result = open_store();
 		last_error = result;
 		if (result != 0) {
-			errors++;
+			if (errors != UINT32_MAX) {
+				errors++;
+			}
 		}
 		k_thread_start(kfsw_journal_thread);
 	}
@@ -176,8 +244,16 @@ void kfsw_journal_get_stats(struct kfsw_journal_stats *stats)
 	}
 	k_mutex_lock(&journal_lock, K_FOREVER);
 	stats->held = store.held;
-	stats->queued = k_msgq_num_used_get(&events) + (have_pending ? 1U : 0U);
+	stats->queued = k_msgq_num_used_get(&events) + k_msgq_num_used_get(&reset_events) +
+			k_msgq_num_used_get(&lastwords_events) +
+			k_msgq_num_used_get(&fault_events) + (have_pending ? 1U : 0U);
 	stats->dropped = (uint32_t)atomic_get(&dropped);
+	stats->invalid = (uint32_t)atomic_get(&invalid);
+	stats->filtered = (uint32_t)atomic_get(&filtered);
+	stats->refused = (uint32_t)atomic_get(&refused);
+	stats->protected_refused = (uint32_t)atomic_get(&protected_refused);
+	stats->overwritten = store.overwritten;
+	stats->protected_overwritten = store.protected_overwritten;
 	stats->errors = errors;
 	stats->corrupt = store.corrupt;
 	stats->last_error = last_error;

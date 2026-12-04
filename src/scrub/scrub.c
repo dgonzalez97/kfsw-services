@@ -225,8 +225,9 @@ static int sweep_one(enum kfsw_scrub_region id)
 			if (scrub_state.mismatches < UINT32_MAX) {
 				scrub_state.mismatches++;
 			}
-			kfsw_log_error("Scrub: %s no longer matches its reference (%08x)",
-				       region->name, measured);
+			kfsw_log_write_evidence(KFSW_LOG_MODULE, 3U, KFSW_LOG_FAULT,
+						"Scrub: %s no longer matches its reference (%08x)",
+						region->name, measured);
 #if CONFIG_KFSW_EVENT
 			{
 				uint8_t payload[5];

@@ -65,6 +65,17 @@ struct kfsw_event_record {
 	uint8_t payload[KFSW_EVENT_MAX_PAYLOAD_SIZE];
 };
 
+/** Retention classes. Boot classes cannot displace one another. */
+enum kfsw_event_retention {
+	KFSW_EVENT_ROUTINE,
+	KFSW_EVENT_RESET,
+	KFSW_EVENT_LASTWORDS,
+	KFSW_EVENT_FAULT,
+};
+
+/** Classify the explicit boot, fault and recovery source/ID pairs. */
+enum kfsw_event_retention kfsw_event_retention(uint16_t source, uint16_t id);
+
 /** Service counters. */
 struct kfsw_event_stats {
 	/** Events accepted since start. */
@@ -77,6 +88,8 @@ struct kfsw_event_stats {
 	uint16_t held;
 	/** Capacity of the ring. */
 	uint16_t capacity;
+	/** Protected records replaced by newer evidence of the same class. */
+	uint32_t protected_overwritten;
 };
 
 typedef bool (*kfsw_event_visitor_t)(const struct kfsw_event_record *record, void *context);
@@ -84,8 +97,8 @@ typedef bool (*kfsw_event_visitor_t)(const struct kfsw_event_record *record, voi
 /**
  * Record one event.
  *
- * Safe from any thread and never blocks. When the ring is full the oldest
- * record is overwritten and the overwritten counter increases.
+ * Safe from any thread and never blocks. Each class replaces its oldest record when full.
+ * Ordinary traffic cannot consume the boot or fault reservations.
  */
 void kfsw_event_emit(enum kfsw_event_source source, uint16_t id, enum kfsw_event_severity severity,
 		     const void *payload, size_t payload_size);

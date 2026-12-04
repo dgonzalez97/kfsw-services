@@ -8,22 +8,50 @@
 #include <zephyr/sys/util.h>
 
 #include <kfsw/services/event.h>
+#include <kfsw/services/event_ids.h>
 #if CONFIG_KFSW_JOURNAL
 #include <kfsw/services/journal.h>
 #endif
 
+enum kfsw_event_retention kfsw_event_retention(uint16_t source, uint16_t id)
+{
+	if (source == KFSW_EVENT_SOURCE_BOOT) {
+		if (id == KFSW_EVENT_BOOT_READY) {
+			return KFSW_EVENT_RESET;
+		}
+		if (id == KFSW_EVENT_BOOT_LASTWORDS) {
+			return KFSW_EVENT_LASTWORDS;
+		}
+	}
+	if ((source == KFSW_EVENT_SOURCE_GNDWDT && id == KFSW_EVENT_GNDWDT_EXPIRED) ||
+	    (source == KFSW_EVENT_SOURCE_RESMON && id == KFSW_EVENT_RESMON_LOW_STACK) ||
+	    (source == KFSW_EVENT_SOURCE_SCRUB && id == KFSW_EVENT_SCRUB_MISMATCH) ||
+	    (source == KFSW_EVENT_SOURCE_LIMITS && id == KFSW_EVENT_LIMITS_FIRED) ||
+	    (source == KFSW_EVENT_SOURCE_TABLE &&
+	     (id == KFSW_EVENT_TABLE_REJECTED || id == KFSW_EVENT_TABLE_REVERTED))) {
+		return KFSW_EVENT_FAULT;
+	}
+	return KFSW_EVENT_ROUTINE;
+}
+
 /* Fixed ring of records. A spinlock allows recording from any context. */
 
-static struct kfsw_event_record ring[CONFIG_KFSW_EVENT_RING_DEPTH];
+static struct kfsw_event_record
+	ring[CONFIG_KFSW_EVENT_RING_DEPTH + 2 + CONFIG_KFSW_EVENT_EVIDENCE_DEPTH];
 static struct k_spinlock ring_lock;
 
 static uint32_t next_sequence;
 static uint32_t recorded_count;
 static uint32_t rejected_count;
 static uint32_t overwritten_count;
+static uint32_t protected_overwritten_count;
 static uint16_t held_count;
-/* Index of the oldest held record. */
-static uint16_t oldest_index;
+static void increment(uint32_t *value)
+{
+	if (*value != UINT32_MAX) {
+		(*value)++;
+	}
+}
 
 static bool source_is_known(enum kfsw_event_source source)
 {
@@ -58,21 +86,38 @@ void kfsw_event_emit(enum kfsw_event_source source, uint16_t id, enum kfsw_event
 	    (severity > KFSW_EVENT_CRITICAL) || (payload_size > KFSW_EVENT_MAX_PAYLOAD_SIZE) ||
 	    ((payload_size != 0U) && (payload == NULL))) {
 		key = k_spin_lock(&ring_lock);
-		rejected_count++;
+		increment(&rejected_count);
 		k_spin_unlock(&ring_lock, key);
 		return;
 	}
 
 	key = k_spin_lock(&ring_lock);
 
-	write_index = (uint16_t)((oldest_index + held_count) % ARRAY_SIZE(ring));
-	if (held_count == ARRAY_SIZE(ring)) {
-		/* Full: the oldest record is replaced and the loss is counted. */
-		overwritten_count++;
-		oldest_index = (uint16_t)((oldest_index + 1U) % ARRAY_SIZE(ring));
-	} else {
-		held_count++;
+	enum kfsw_event_retention kind = kfsw_event_retention(source, id);
+	size_t limit = kind == KFSW_EVENT_ROUTINE ? CONFIG_KFSW_EVENT_RING_DEPTH
+		       : kind == KFSW_EVENT_FAULT ? CONFIG_KFSW_EVENT_EVIDENCE_DEPTH
+						  : 1U;
+	size_t count = 0;
+	size_t victim = 0;
+	for (size_t i = 0; i < held_count; i++) {
+		if (kfsw_event_retention(ring[i].source, ring[i].id) == kind) {
+			if (count == 0U) {
+				victim = i;
+			}
+			count++;
+		}
 	}
+	if (count >= limit) {
+		memmove(&ring[victim], &ring[victim + 1U],
+			(held_count - victim - 1U) * sizeof(ring[0]));
+		held_count--;
+		if (kind == KFSW_EVENT_ROUTINE) {
+			increment(&overwritten_count);
+		} else {
+			increment(&protected_overwritten_count);
+		}
+	}
+	write_index = held_count++;
 
 	slot = &ring[write_index];
 	slot->monotonic_us = (uint64_t)k_ticks_to_us_floor64(k_uptime_ticks());
@@ -87,7 +132,7 @@ void kfsw_event_emit(enum kfsw_event_source source, uint16_t id, enum kfsw_event
 	memset(&slot->payload[payload_size], 0, sizeof(slot->payload) - payload_size);
 
 	next_sequence++;
-	recorded_count++;
+	increment(&recorded_count);
 #if CONFIG_KFSW_JOURNAL
 	copy = *slot;
 #endif
@@ -100,26 +145,20 @@ void kfsw_event_emit(enum kfsw_event_source source, uint16_t id, enum kfsw_event
 void kfsw_event_visit(kfsw_event_visitor_t visitor, void *context)
 {
 	struct kfsw_event_record copy;
-	uint16_t index = 0U;
-
 	if (visitor == NULL) {
 		return;
 	}
-	for (;;) {
+	for (size_t index = 0; index < ARRAY_SIZE(ring); index++) {
 		k_spinlock_key_t key = k_spin_lock(&ring_lock);
-
 		if (index >= held_count) {
 			k_spin_unlock(&ring_lock, key);
 			return;
 		}
-		/* Copy under the lock, call the visitor outside it. */
-		copy = ring[(oldest_index + index) % ARRAY_SIZE(ring)];
+		copy = ring[index];
 		k_spin_unlock(&ring_lock, key);
-
 		if (!visitor(&copy, context)) {
 			return;
 		}
-		index++;
 	}
 }
 
@@ -136,7 +175,7 @@ int kfsw_event_get(uint16_t age, struct kfsw_event_record *record)
 		result = -ENOENT;
 	} else {
 		/* Age 0 is the newest, which sits at the end of the ring. */
-		*record = ring[(oldest_index + held_count - 1U - age) % ARRAY_SIZE(ring)];
+		*record = ring[held_count - 1U - age];
 	}
 	k_spin_unlock(&ring_lock, key);
 	return result;
@@ -153,6 +192,7 @@ void kfsw_event_get_stats(struct kfsw_event_stats *stats)
 	stats->recorded = recorded_count;
 	stats->rejected = rejected_count;
 	stats->overwritten = overwritten_count;
+	stats->protected_overwritten = protected_overwritten_count;
 	stats->held = held_count;
 	stats->capacity = (uint16_t)ARRAY_SIZE(ring);
 	k_spin_unlock(&ring_lock, key);
@@ -163,7 +203,6 @@ void kfsw_event_clear(void)
 	k_spinlock_key_t key = k_spin_lock(&ring_lock);
 
 	held_count = 0U;
-	oldest_index = 0U;
 	k_spin_unlock(&ring_lock, key);
 }
 

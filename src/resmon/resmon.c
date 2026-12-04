@@ -146,8 +146,10 @@ int kfsw_resmon_sample(void)
 	k_mutex_unlock(&resmon_lock);
 
 	if (crossed) {
-		kfsw_log_warning("Resource monitor: %s is at %u%% of its stack, %u bytes left",
-				 name, sweep.used_percent, sweep.unused_bytes);
+		kfsw_log_write_evidence(
+			KFSW_LOG_MODULE, 2U, KFSW_LOG_FAULT,
+			"Resource monitor: %s is at %u%% of its stack, %u bytes left", name,
+			sweep.used_percent, sweep.unused_bytes);
 #if CONFIG_KFSW_EVENT
 		{
 			uint8_t payload[5];

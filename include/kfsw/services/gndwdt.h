@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <kfsw/services/event_ids.h>
 
 #include <kfsw/services/command.h>
 
@@ -31,12 +32,6 @@ extern "C" {
 #define KFSW_GNDWDT_PARAM_TABLE_ID 35U
 /** Parameter table name. */
 #define KFSW_GNDWDT_PARAM_TABLE_NAME "gndwdt"
-
-/** Event IDs of this service. */
-enum kfsw_gndwdt_event {
-	/** No valid feed arrived before the timeout; a reset follows. */
-	KFSW_EVENT_GNDWDT_EXPIRED = 1,
-};
 
 /** Ground watchdog state and counters. */
 struct kfsw_gndwdt_status {

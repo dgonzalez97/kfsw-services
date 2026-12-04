@@ -162,7 +162,8 @@ static void serve_log(csp_conn_t *connection, const uint8_t *nonce, uint8_t mini
 	if (!send_start(connection, nonce, &start)) {
 		return;
 	}
-	for (uint64_t sequence = window.first; sequence < window.end; sequence++) {
+	for (uint16_t i = 0; i < window.count; i++) {
+		uint64_t sequence = window.sequences[i];
 		if (kfsw_log_history_get_encoded(sequence, &encoded) != 0) {
 			status = STATUS_CHANGED;
 			break;

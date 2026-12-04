@@ -197,6 +197,23 @@ static void apply_module_levels(const uint8_t *data, size_t size)
 	}
 }
 
+#if CONFIG_KFSW_LOG_HISTORY
+static uint32_t history_overwritten;
+static uint32_t history_protected_overwritten;
+static void sample_history_overwritten(void *value)
+{
+	struct kfsw_log_history_window window;
+	(void)kfsw_log_history_window(1U, &window);
+	*(uint32_t *)value = (uint32_t)window.overwritten;
+}
+static void sample_history_protected_overwritten(void *value)
+{
+	struct kfsw_log_history_window window;
+	(void)kfsw_log_history_window(1U, &window);
+	*(uint32_t *)value = window.protected_overwritten;
+}
+#endif
+
 static const struct kfsw_param_definition log_param_definitions[] = {
 	{
 		.offset = 0x00U,
@@ -275,6 +292,22 @@ static const struct kfsw_param_definition log_param_definitions[] = {
 		.default_value = {.u8 = KFSW_LOG_REMOTE_DEFAULT_FORMAT},
 		.validate = validate_remote_format,
 	},
+#endif
+#if CONFIG_KFSW_LOG_HISTORY
+	{.offset = 0x24U,
+	 .type = KFSW_PARAM_U32,
+	 .flags = KFSW_PARAM_FLAG_READ_ONLY,
+	 .name = "log_history_lost",
+	 .description = "Ordinary retained messages replaced",
+	 .value = &history_overwritten,
+	 .sample = sample_history_overwritten},
+	{.offset = 0x28U,
+	 .type = KFSW_PARAM_U32,
+	 .flags = KFSW_PARAM_FLAG_READ_ONLY,
+	 .name = "log_evidence_lost",
+	 .description = "Protected retained messages replaced",
+	 .value = &history_protected_overwritten,
+	 .sample = sample_history_protected_overwritten},
 #endif
 };
 
@@ -355,9 +388,8 @@ static void mirror_to_semihost(const char *color, const char *level, const char 
 }
 #endif
 
-#if CONFIG_KFSW_LOG_MIN_LEVEL < 4
 static void kfsw_log_vwrite(uint8_t module, uint8_t severity, const char *level, const char *format,
-			    va_list args)
+			    va_list args, enum kfsw_log_evidence evidence)
 {
 	char message[KFSW_LOG_MESSAGE_SIZE];
 	va_list copy;
@@ -365,11 +397,12 @@ static void kfsw_log_vwrite(uint8_t module, uint8_t severity, const char *level,
 	size_t i;
 
 	/* A message must pass the global level and its module's level. */
-	if ((module < KFSW_LOG_MODULE_COUNT) && (severity < kfsw_log_module_levels[module])) {
+	if (evidence == KFSW_LOG_ORDINARY && (module < KFSW_LOG_MODULE_COUNT) &&
+	    (severity < kfsw_log_module_levels[module])) {
 		(void)atomic_inc(&kfsw_log_dropped);
 		return;
 	}
-	if (severity < kfsw_log_get_level()) {
+	if (evidence == KFSW_LOG_ORDINARY && severity < kfsw_log_get_level()) {
 		/* Count messages dropped by the level filter. */
 		(void)atomic_inc(&kfsw_log_dropped);
 		return;
@@ -388,8 +421,9 @@ static void kfsw_log_vwrite(uint8_t module, uint8_t severity, const char *level,
 
 #if CONFIG_KFSW_LOG_HISTORY
 	kfsw_log_history_append(module, severity, format, args, message,
-				(length < 0) || ((size_t)length >= sizeof(message)));
+				(length < 0) || ((size_t)length >= sizeof(message)), evidence);
 #else
+	ARG_UNUSED(evidence);
 	ARG_UNUSED(length);
 #endif
 
@@ -408,26 +442,26 @@ static void kfsw_log_vwrite(uint8_t module, uint8_t severity, const char *level,
 	mirror_to_shell(level, message);
 #endif
 }
-#endif
 
-void kfsw_log_write_marker(uint8_t module, const char *format, ...)
+static void write_marker(uint8_t module, uint8_t severity, enum kfsw_log_evidence evidence,
+			 const char *format, va_list args)
 {
 	char message[KFSW_LOG_MESSAGE_SIZE];
-	va_list args;
+	va_list copy;
 	int length;
 
-	va_start(args, format);
-	length = vsnprintk(message, sizeof(message), format, args);
-	va_end(args);
+	va_copy(copy, args);
+	length = vsnprintk(message, sizeof(message), format, copy);
+	va_end(copy);
 
 	(void)atomic_inc(&kfsw_log_emitted);
 #if CONFIG_KFSW_LOG_HISTORY
-	va_start(args, format);
-	kfsw_log_history_append(module, 1U, format, args, message,
-				(length < 0) || ((size_t)length >= sizeof(message)));
-	va_end(args);
+	kfsw_log_history_append(module, severity, format, args, message,
+				(length < 0) || ((size_t)length >= sizeof(message)), evidence);
 #else
 	ARG_UNUSED(module);
+	ARG_UNUSED(evidence);
+	ARG_UNUSED(severity);
 	ARG_UNUSED(length);
 #endif
 	printk("%s\n", message);
@@ -437,6 +471,31 @@ void kfsw_log_write_marker(uint8_t module, const char *format, ...)
 #if CONFIG_KFSW_LOG_SHELL
 	mirror_to_shell(NULL, message);
 #endif
+}
+
+void kfsw_log_write_marker(uint8_t module, const char *format, ...)
+{
+	va_list args;
+	va_start(args, format);
+	write_marker(module, 1U, KFSW_LOG_ORDINARY, format, args);
+	va_end(args);
+}
+
+void kfsw_log_write_evidence(uint8_t module, uint8_t severity, enum kfsw_log_evidence evidence,
+			     const char *format, ...)
+{
+	va_list args;
+	if (evidence < KFSW_LOG_RESET || evidence > KFSW_LOG_FAULT || severity > 3U) {
+		return;
+	}
+	va_start(args, format);
+	if (evidence == KFSW_LOG_RESET) {
+		write_marker(module, severity, evidence, format, args);
+	} else {
+		static const char *const names[] = {"DEBUG", "INFO", "WARNING", "ERROR"};
+		kfsw_log_vwrite(module, severity, names[severity], format, args, evidence);
+	}
+	va_end(args);
 }
 
 #if CONFIG_KFSW_LOG_MIN_LEVEL < 4
@@ -452,7 +511,7 @@ void kfsw_log_write(uint8_t module, uint8_t severity, const char *format, ...)
 		return;
 	}
 	va_start(args, format);
-	kfsw_log_vwrite(module, severity, names[severity], format, args);
+	kfsw_log_vwrite(module, severity, names[severity], format, args, KFSW_LOG_ORDINARY);
 	va_end(args);
 }
 #endif

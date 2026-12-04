@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <kfsw/services/event_ids.h>
 
 #include <kfsw/services/fbo.h>
 #include <kfsw/services/parameter.h>
@@ -52,14 +53,6 @@ extern "C" {
 
 /** Rule files live in this directory of the FTP root. */
 #define KFSW_LIMITS_FTP_PATH "limits"
-
-/** Event source id of this service is KFSW_EVENT_SOURCE_LIMITS. */
-enum kfsw_limits_event {
-	/** A rule released its action. Payload: rule index, then the node as a
-	 *  big-endian u16.
-	 */
-	KFSW_EVENT_LIMITS_FIRED = 1,
-};
 
 /** Longest bound as written in the file, including the terminator. */
 #define KFSW_LIMITS_BOUND_TEXT_MAX 24U

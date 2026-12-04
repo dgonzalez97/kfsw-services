@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <kfsw/services/event_ids.h>
 
 #if CONFIG_KFSW_PARAM
 #include <kfsw/services/parameter.h>
@@ -35,14 +36,6 @@ extern "C" {
 
 /** Longest thread name kept, including the terminator. */
 #define KFSW_RESMON_NAME_SIZE 20U
-
-/** Event IDs of this service. */
-enum kfsw_resmon_event {
-	/** A thread reached the alert percentage. Payload: the percentage used,
-	 *  then its unused bytes as a big-endian u32.
-	 */
-	KFSW_EVENT_RESMON_LOW_STACK = 1,
-};
 
 /** Stack measurements and sweep counters. */
 struct kfsw_resmon_status {

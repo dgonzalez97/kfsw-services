@@ -207,7 +207,8 @@ int kfsw_gndwdt_evaluate(void)
 	restart_countdown();
 	k_mutex_unlock(&gndwdt_lock);
 
-	kfsw_log_error("Ground watchdog: no contact for %u s; resetting", allowed_s);
+	kfsw_log_write_evidence(KFSW_LOG_MODULE, 3U, KFSW_LOG_FAULT,
+				"Ground watchdog: no contact for %u s; resetting", allowed_s);
 #if CONFIG_KFSW_EVENT
 	{
 		uint8_t payload[4];

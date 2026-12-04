@@ -11,6 +11,13 @@ static uint32_t event_rejected;
 static uint32_t event_overwritten;
 static uint16_t event_held;
 static uint16_t event_capacity;
+static uint32_t event_protected_overwritten;
+static void sample_protected_overwritten(void *value)
+{
+	struct kfsw_event_stats stats;
+	kfsw_event_get_stats(&stats);
+	*(uint32_t *)value = stats.protected_overwritten;
+}
 
 static void sample_stats(void)
 {
@@ -100,6 +107,13 @@ static const struct kfsw_param_definition event_param_definitions[] = {
 		.value = &event_capacity,
 		.sample = sample_capacity,
 	},
+	{.offset = 0x10U,
+	 .type = KFSW_PARAM_U32,
+	 .flags = KFSW_PARAM_FLAG_READ_ONLY,
+	 .name = "events_protected_lost",
+	 .description = "Protected events replaced by newer evidence",
+	 .value = &event_protected_overwritten,
+	 .sample = sample_protected_overwritten},
 };
 
 KFSW_PARAM_TABLE_FITS_THE_LINK(event_param_definitions);

@@ -16,8 +16,11 @@
 #endif
 
 BUILD_ASSERT(CBPRINTF_PACKAGE_ALIGNMENT <= 8, "a held package must be aligned for cbprintf");
+BUILD_ASSERT(CONFIG_KFSW_LOG_HISTORY_EVIDENCE_DEPTH + 2 <= KFSW_LOG_HISTORY_MAX_READ,
+	     "a full history read must include every protected slot");
 
-static KFSW_LOG_RETAINED struct kfsw_log_encoded records[CONFIG_KFSW_LOG_HISTORY_DEPTH];
+static KFSW_LOG_RETAINED struct kfsw_log_encoded
+	records[CONFIG_KFSW_LOG_HISTORY_DEPTH + 2 + CONFIG_KFSW_LOG_HISTORY_EVIDENCE_DEPTH];
 static KFSW_LOG_RETAINED struct kfsw_log_retained_header header;
 static struct k_spinlock history_lock;
 /* In .bss either way, so it is false once per boot. */
@@ -77,12 +80,13 @@ static void restore_once(void)
 			.image = image_identity(),
 			.next_sequence = 1U,
 		};
+		memset(records, 0, sizeof(records));
 		publish_header();
 	}
 }
 
 void kfsw_log_history_append(uint8_t module, uint8_t severity, const char *format, va_list args,
-			     const char *text, bool truncated)
+			     const char *text, bool truncated, enum kfsw_log_evidence evidence)
 {
 	k_spinlock_key_t key = k_spin_lock(&history_lock);
 	struct kfsw_log_encoded *record;
@@ -90,13 +94,39 @@ void kfsw_log_history_append(uint8_t module, uint8_t severity, const char *forma
 	int size;
 
 	restore_once();
-	record = &records[(header.next_sequence - 1U) % ARRAY_SIZE(records)];
+	size_t first = 0;
+	size_t count = CONFIG_KFSW_LOG_HISTORY_DEPTH;
+	if (evidence == KFSW_LOG_RESET) {
+		first = count;
+		count = 1;
+	} else if (evidence == KFSW_LOG_LASTWORDS) {
+		first = count + 1U;
+		count = 1;
+	} else if (evidence == KFSW_LOG_FAULT) {
+		first = count + 2U;
+		count = CONFIG_KFSW_LOG_HISTORY_EVIDENCE_DEPTH;
+	}
+	size_t slot = first;
+	for (size_t i = first; i < first + count; i++) {
+		if (records[i].sequence < records[slot].sequence) {
+			slot = i;
+		}
+	}
+	record = &records[slot];
+	if (record->sequence != 0U) {
+		uint32_t *loss = evidence == KFSW_LOG_ORDINARY ? &header.overwritten
+							       : &header.protected_overwritten;
+		if (*loss != UINT32_MAX) {
+			(*loss)++;
+		}
+	}
 	*record = (struct kfsw_log_encoded){
 		.sequence = header.next_sequence++,
 		.uptime_ms = (uint64_t)k_uptime_get(),
 		.module = module,
 		.severity = severity,
 		.truncated = truncated,
+		.evidence = evidence,
 	};
 
 	/* Packaged in place, so the record costs no stack in the caller. */
@@ -127,17 +157,56 @@ void kfsw_log_history_append(uint8_t module, uint8_t severity, const char *forma
 int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *window)
 {
 	k_spinlock_key_t key;
-	uint64_t held;
+	uint64_t ceiling = UINT64_MAX;
 
 	if ((window == NULL) || (count == 0U) || (count > KFSW_LOG_HISTORY_MAX_READ)) {
 		return -EINVAL;
 	}
 	key = k_spin_lock(&history_lock);
 	restore_once();
-	held = MIN(header.next_sequence - 1U, ARRAY_SIZE(records));
-	window->end = header.next_sequence;
-	window->first = header.next_sequence - MIN(held, count);
-	window->overwritten = header.next_sequence - 1U - held;
+	*window = (struct kfsw_log_history_window){
+		.end = header.next_sequence,
+		.first = header.next_sequence,
+		.overwritten = header.overwritten,
+		.protected_overwritten = header.protected_overwritten,
+	};
+	/* At the operator's full read limit, reserve read space for evidence too. */
+	if (count == KFSW_LOG_HISTORY_MAX_READ) {
+		for (size_t i = CONFIG_KFSW_LOG_HISTORY_DEPTH; i < ARRAY_SIZE(records); i++) {
+			if (records[i].sequence != 0U && window->count < count) {
+				window->sequences[window->count++] = records[i].sequence;
+			}
+		}
+	}
+	while (window->count < count) {
+		uint64_t newest = 0;
+		for (size_t i = 0; i < ARRAY_SIZE(records); i++) {
+			if (count == KFSW_LOG_HISTORY_MAX_READ &&
+			    i >= CONFIG_KFSW_LOG_HISTORY_DEPTH) {
+				continue;
+			}
+			if (records[i].sequence > newest && records[i].sequence < ceiling) {
+				newest = records[i].sequence;
+			}
+		}
+		if (newest == 0U) {
+			break;
+		}
+		window->sequences[window->count++] = newest;
+		ceiling = newest;
+	}
+	for (size_t i = 1; i < window->count; i++) {
+		uint64_t value = window->sequences[i];
+		size_t j = i;
+		while (j > 0U && window->sequences[j - 1U] > value) {
+			window->sequences[j] = window->sequences[j - 1U];
+			j--;
+		}
+		window->sequences[j] = value;
+	}
+	if (window->count != 0U) {
+		window->first = window->sequences[0];
+	}
 	k_spin_unlock(&history_lock, key);
 	return 0;
 }
@@ -145,27 +214,23 @@ int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *wind
 int kfsw_log_history_get_encoded(uint64_t sequence, struct kfsw_log_encoded *record)
 {
 	k_spinlock_key_t key;
-	const struct kfsw_log_encoded *held;
-
 	if (record == NULL) {
 		return -EINVAL;
 	}
 	key = k_spin_lock(&history_lock);
 	restore_once();
-	if ((sequence == 0U) || (sequence >= header.next_sequence) ||
-	    ((header.next_sequence - sequence) > ARRAY_SIZE(records))) {
-		k_spin_unlock(&history_lock, key);
-		return -ENOENT;
+	if (sequence != 0U && sequence < header.next_sequence) {
+		for (size_t i = 0; i < ARRAY_SIZE(records); i++) {
+			if (records[i].sequence == sequence &&
+			    records[i].size <= sizeof(records[i].data)) {
+				*record = records[i];
+				k_spin_unlock(&history_lock, key);
+				return 0;
+			}
+		}
 	}
-	held = &records[(sequence - 1U) % ARRAY_SIZE(records)];
-	/* A retained slot that disagrees with its own index did not survive. */
-	if ((held->sequence != sequence) || (held->size > sizeof(held->data))) {
-		k_spin_unlock(&history_lock, key);
-		return -ENOENT;
-	}
-	*record = *held;
 	k_spin_unlock(&history_lock, key);
-	return 0;
+	return -ENOENT;
 }
 
 struct text_sink {
