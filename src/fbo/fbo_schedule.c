@@ -490,7 +490,7 @@ static void release(size_t index, bool utc_ok, int64_t utc)
 	k_mutex_lock(&queue_lock, K_FOREVER);
 	slots[index].entry.result = outcome;
 	slots[index].entry.command_status = (uint8_t)result.status;
-	/* ACCEPTED is how reboot and golden_install report success: the effect
+	/* ACCEPTED is how reboot and golden_enter report success: the effect
 	 * was scheduled (B041). Marking it failed would invite a second add and
 	 * a second reboot. Outcome-unknown and every error stay FAILED, and a
 	 * failed entry is never released again by the scheduler itself. */

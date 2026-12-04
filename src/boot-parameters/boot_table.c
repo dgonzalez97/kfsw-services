@@ -50,11 +50,23 @@ static uint8_t boot_confirmed;
 #if CONFIG_KFSW_BOOT_STORE
 static uint8_t boot_attempts_left;
 static uint8_t boot_attempts_max;
-static uint8_t boot_golden_blocked;
+static uint8_t boot_golden_reason;
+static uint16_t boot_golden_entries;
 
-static void sample_golden_blocked(void *value)
+static void sample_golden_reason(void *value)
 {
-	*(uint8_t *)value = kfsw_boot_budget_golden_blocked();
+	struct kfsw_boot_entry entry;
+
+	kfsw_boot_budget_get_entry(&entry);
+	*(uint8_t *)value = entry.reason;
+}
+
+static void sample_golden_entries(void *value)
+{
+	struct kfsw_boot_entry entry;
+
+	kfsw_boot_budget_get_entry(&entry);
+	*(uint16_t *)value = entry.entries;
 }
 
 static void sample_left(void *value)
@@ -112,7 +124,7 @@ static void sample_reset_cause(void *value)
 
 static void sample_confirmed(void *value)
 {
-#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
+#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER && !CONFIG_KFSW_GOLDEN_IMAGE
 	*(uint8_t *)value = boot_is_img_confirmed() ? 1U : 0U;
 #else
 	*(uint8_t *)value = 0U;
@@ -128,10 +140,10 @@ static int validate_confirmed(const union kfsw_param_scalar *value)
 	if (value->u8 > 1U) {
 		return -EINVAL;
 	}
-#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
+#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER && !CONFIG_KFSW_GOLDEN_IMAGE
 	return 0;
 #else
-	/* Without a bootloader there is nothing to confirm, so a write of 1 is refused. */
+	/* Golden must not confirm slot0; a non-MCUboot build has nothing to confirm. */
 	return (value->u8 == 0U) ? 0 : -ENOTSUP;
 #endif
 }
@@ -186,14 +198,24 @@ static void sample_trial_quarantined(void *value)
 
 static const struct kfsw_param_definition boot_param_definitions[] = {
 #if CONFIG_KFSW_BOOT_STORE
+	/* Offset 0x3e is retired (B007 installation guard); never reuse it. */
 	{
-		.offset = 0x3eU,
+		.offset = 0x3fU,
 		.type = KFSW_PARAM_U8,
 		.flags = KFSW_PARAM_FLAG_READ_ONLY,
-		.name = "boot_golden_blocked",
-		.description = "Golden guard: 0 eligible, 1 pending, 255 unavailable",
-		.value = &boot_golden_blocked,
-		.sample = sample_golden_blocked,
+		.name = "boot_golden_reason",
+		.description = "PROVISIONAL: 0 primary, 1 budget, 2 invalid, 255 unavailable",
+		.value = &boot_golden_reason,
+		.sample = sample_golden_reason,
+	},
+	{
+		.offset = 0xb0U,
+		.type = KFSW_PARAM_U16,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "boot_golden_entries",
+		.description = "PROVISIONAL: Golden entries; 65535 saturated or unavailable",
+		.value = &boot_golden_entries,
+		.sample = sample_golden_entries,
 	},
 	{
 		.offset = 0x2bU,

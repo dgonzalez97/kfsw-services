@@ -8,6 +8,9 @@
 #include <kfsw/platform/reset.h>
 #include <kfsw/platform/time.h>
 #include <kfsw/services/boot.h>
+#if CONFIG_KFSW_BOOT_STORE
+#include <kfsw/services/boot_budget.h>
+#endif
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_BOOT
 #include <kfsw/services/log.h>
 #if CONFIG_KFSW_EVENT
@@ -82,6 +85,16 @@ void kfsw_boot_service_start(void)
 				(boot_hardware_id[0] != '\0') ? boot_hardware_id : "unknown",
 				(unsigned int)reset_cause, reset_rc,
 				kfsw_platform_reset_cause_name(reset_cause));
+
+#if CONFIG_KFSW_BOOT_STORE
+	uint8_t left, maximum;
+	struct kfsw_boot_entry entry;
+
+	kfsw_boot_budget_get(&left, &maximum);
+	kfsw_boot_budget_get_entry(&entry);
+	kfsw_log_info("Boot budget: left=%u max=%u reason=%u entries=%u", left, maximum,
+		      entry.reason, entry.entries);
+#endif
 
 	if (kfsw_platform_reset_cause_is_watchdog(reset_cause)) {
 		kfsw_log_warning("Previous run was ended by the watchdog");

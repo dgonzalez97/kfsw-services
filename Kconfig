@@ -593,33 +593,25 @@ config KFSW_FWU_RECOVERY
 	  scrub and read-only firmware files.
 
 config KFSW_GOLDEN
-	bool "Install the recovery image when an image will not stay up"
-	depends on KFSW_FWU_MCUBOOT && KFSW_BOOT_STORE
+	bool "Request Golden recovery on the next reboot"
+	depends on KFSW_BOOT_STORE
+	select MCUBOOT_BOOTUTIL_LIB
 	help
-	  Install the recovery image when the early flash boot budget is zero.
-	  A pending MCUboot revert takes priority over installing Golden.
+	  Set the early flash boot budget to zero. MCUboot validates and runs
+	  Golden in place, after completing swaps and reverts.
 
 config KFSW_GOLDEN_IMAGE
 	bool "This is the Golden recovery image"
 	help
-	  Recovery has no boot budget and cannot install itself. It may refill
-	  the application budget when installing a replacement image.
+	  Recovery stays latched and never refills its own boot budget.
+	  Activation of a replacement flight image refills the budget.
 
 config KFSW_BOOT_BUDGET
-	bool "Spend an attempt on every unexplained reset"
+	bool "Refill the boot budget after a stable flight run"
 	depends on KFSW_BOOT_STORE && !KFSW_GOLDEN_IMAGE
 	help
-	  Consume the flash record before application startup. Only a software
-	  reset with a CRC-valid commanded lastwords note is exempt.
-
-config KFSW_BOOT_ATTEMPTS_MAX
-	int "Compiled boot attempt limit (3, 5 or 10)"
-	default 3
-	range 3 10
-	help
-	  Default for the live boot_attempts_max parameter. Only 3, 5 and 10
-	  are accepted. An MCUboot revert never refills it; a stable run does
-	  when KFSW_BOOT_BUDGET_STABLE_S is set.
+	  MCUboot consumes attempts before jumping, including commanded resets.
+	  This service schedules only the stable-run refill.
 
 config KFSW_BOOT_BUDGET_STABLE_S
 	int "Stable run that refills the boot budget, in seconds"
@@ -636,12 +628,11 @@ config KFSW_BOOT_BUDGET_STABLE_S
 
 config KFSW_BOOT_CONFIRM_AT_START
 	bool "Confirm the running image once it has started"
-	depends on BOOTLOADER_MCUBOOT && MCUBOOT_IMG_MANAGER
+	depends on BOOTLOADER_MCUBOOT && MCUBOOT_IMG_MANAGER && !KFSW_GOLDEN_IMAGE
 	help
-	  For an image that has nobody to confirm it, such as the recovery image:
-	  reaching the end of startup is the evidence that it runs, so it keeps
-	  itself instead of being reverted at the next reset. An image an operator
-	  confirms should leave this off.
+	  Reaching the end of startup confirms a trial in slot0. An image that
+	  an operator confirms should leave this off. Golden executes in place
+	  and must never confirm slot0.
 
 config KFSW_FWU_MCUBOOT
 	bool "Offer completed images to MCUboot"

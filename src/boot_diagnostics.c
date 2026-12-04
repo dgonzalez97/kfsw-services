@@ -7,9 +7,6 @@
 #include <zephyr/sys/crc.h>
 
 #include <kfsw/services/boot.h>
-#if CONFIG_KFSW_GOLDEN_IMAGE && CONFIG_KFSW_BOOT_STORE
-#include <kfsw/services/boot_budget.h>
-#endif
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_BOOT
 #include <kfsw/services/log.h>
 #if CONFIG_KFSW_STORAGE
@@ -187,7 +184,7 @@ out:
 	return result;
 }
 
-#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
+#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER && !CONFIG_KFSW_GOLDEN_IMAGE
 /* The signed image's SHA256 TLV identifies content even when versions repeat. */
 static int running_image_id(uint8_t *image)
 {
@@ -260,7 +257,7 @@ out:
 
 int kfsw_boot_diagnostics_start(void)
 {
-#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
+#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER && !CONFIG_KFSW_GOLDEN_IMAGE
 	uint8_t image[KFSW_BOOT_IMAGE_ID_SIZE];
 	int result = running_image_id(image);
 
@@ -282,23 +279,20 @@ int kfsw_boot_diagnostics_start(void)
 
 int kfsw_boot_confirm_image(void)
 {
-#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
+#if CONFIG_KFSW_GOLDEN_IMAGE
+	return -ENOTSUP;
+#elif CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
 	int result = boot_write_img_confirmed();
 
 	if (result != 0) {
 		kfsw_log_error("Image confirmation failed: %d", result);
 		return result;
 	}
-#if CONFIG_KFSW_GOLDEN_IMAGE && CONFIG_KFSW_BOOT_STORE
-	result = kfsw_boot_budget_golden_acknowledge();
-	if (result != 0) {
-		kfsw_log_error("Confirmed Golden but guard acknowledgement failed: %d", result);
-	}
-#endif
+
 	/* Re-read confirmation. The snapshot is bookkeeping and is retried at the
 	   next startup, so its failure is reported and not returned: the image is
-	   confirmed either way, and an image with no storage behind it, such as a
-	   recovery build, would otherwise always look like a failed confirmation. */
+	   confirmed either way, and an image with no storage behind it would otherwise
+	   always look like a failed confirmation. */
 	result = kfsw_boot_diagnostics_start();
 	if (result != 0) {
 		kfsw_log_error("Confirmed image but trial diagnostics save failed: %d", result);
