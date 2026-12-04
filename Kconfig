@@ -643,6 +643,85 @@ config KFSW_HEALTH_INTERVAL_MS
 	  Must be well below the watchdog feed interval; a slower check resets
 	  the board even when nothing is wrong.
 
+config KFSW_HEALTH_SUPERVISOR_PRIORITY
+	int "Supervisor thread priority"
+	depends on KFSW_HEALTH
+	default 1
+	range 0 14
+	help
+	  Preemptible priority of the thread that checks deadlines and feeds
+	  the watchdog. It runs outside the system workqueue, so a blocked or
+	  busy work item cannot stop the check that diagnoses it. Must be a
+	  higher priority (lower number) than the system workqueue when the
+	  queue heartbeat is enabled. Provisional, pending characterisation.
+
+config KFSW_HEALTH_SUPERVISOR_STACK_SIZE
+	int "Supervisor thread stack size"
+	depends on KFSW_HEALTH
+	default 1536
+	help
+	  Provisional: requires stack evidence from the target.
+
+config KFSW_HEALTH_TAKEOVER_TIMEOUT_MS
+	int "Startup takeover acknowledgement limit, in milliseconds"
+	depends on KFSW_HEALTH
+	default 1000
+	range 10 60000
+	help
+	  kfsw_health_startup_begin() waits at most this long for the
+	  supervisor to take the watchdog over and evaluate once. A missed
+	  acknowledgement latches a startup failure and starves the watchdog.
+	  Provisional, pending characterisation.
+
+config KFSW_HEALTH_QUEUE_HEARTBEAT
+	bool "Watch the system workqueue"
+	depends on KFSW_HEALTH
+	default y
+	help
+	  A short work item on the system workqueue reports as the internal
+	  component sys_workq; only its execution counts as progress. A
+	  blocked or busy queue is then diagnosed by name and the watchdog is
+	  no longer fed.
+
+config KFSW_HEALTH_QUEUE_PERIOD_MS
+	int "System workqueue heartbeat period, in milliseconds"
+	depends on KFSW_HEALTH_QUEUE_HEARTBEAT
+	default 250
+	range 10 60000
+	help
+	  Provisional, pending characterisation.
+
+config KFSW_HEALTH_QUEUE_DEADLINE_MS
+	int "System workqueue heartbeat deadline, in milliseconds"
+	depends on KFSW_HEALTH_QUEUE_HEARTBEAT
+	default 3000
+	range 20 600000
+	help
+	  Longest the queue may go without running the heartbeat. Every work
+	  item on the queue, including the CSP liveness probe with its reply
+	  wait, must finish well inside it. Provisional, pending
+	  characterisation.
+
+config KFSW_HEALTH_TIMING
+	bool "Startup and supervision timing capture"
+	depends on KFSW_HEALTH
+	help
+	  Record completed startup stage durations, the takeover time,
+	  evaluation lateness and duration and the longest queue heartbeat
+	  gap, in fixed storage, for characterising the provisional limits.
+	  Off in flight images.
+
+config KFSW_HEALTH_TIMING_SAMPLES
+	int "Startup stage samples kept"
+	depends on KFSW_HEALTH_TIMING
+	default 24
+	range 1 64
+
+# The supervisor diagnoses the system workqueue, so the queue must be
+# preemptible and below it (checked at build time in health.c).
+configdefault SYSTEM_WORKQUEUE_PRIORITY
+	default 3 if KFSW_HEALTH_QUEUE_HEARTBEAT
+
 config KFSW_HEALTH_SLOTS
 	bool "Per-component health parameters"
 	depends on KFSW_HEALTH && KFSW_PARAM

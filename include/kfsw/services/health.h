@@ -114,9 +114,13 @@ int kfsw_health_report(uint8_t handle);
 /**
  * @brief Start supervising and take over feeding the watchdog.
  *
- * Every registered component counts as having just reported.
+ * Every registered component counts as having just reported. After
+ * kfsw_health_startup_begin() this ends startup instead: the current stage is
+ * checked against its budget and runtime supervision begins (the system
+ * workqueue heartbeat keeps its age).
  *
  * @retval 0 Supervision is running.
+ * @retval -ETIMEDOUT Startup failed earlier or the last stage expired; latched.
  * @retval -EALREADY It was already running.
  * @retval -ENODEV There is no watchdog to take over.
  * @return A negative errno value from the platform on failure.
@@ -133,6 +137,121 @@ int kfsw_health_start(void);
  * @retval -EINVAL Supervision is not running.
  */
 int kfsw_health_evaluate(void);
+
+/** Supervision phase; startup failures latch in KFSW_HEALTH_PHASE_FAILED. */
+enum kfsw_health_phase {
+	/** Supervision not started. */
+	KFSW_HEALTH_PHASE_NONE = 0,
+	/** Startup stages are timed against their budgets. */
+	KFSW_HEALTH_PHASE_STARTUP = 1,
+	/** Components are supervised; faults recover before the watchdog expires. */
+	KFSW_HEALTH_PHASE_RUNTIME = 2,
+	/** A startup failure starved the watchdog; nothing clears it but a reset. */
+	KFSW_HEALTH_PHASE_FAILED = 3,
+};
+
+/** Why startup failed. */
+enum kfsw_health_startup_failure {
+	KFSW_HEALTH_STARTUP_OK = 0,
+	/** A stage ran past its budget. */
+	KFSW_HEALTH_STARTUP_BUDGET = 1,
+	/** The supervisor did not take the watchdog over in time. */
+	KFSW_HEALTH_STARTUP_TAKEOVER = 2,
+	/** No watchdog is bound, so no reset can be guaranteed. */
+	KFSW_HEALTH_STARTUP_NO_WATCHDOG = 3,
+};
+
+/** Startup progress, copied out under the health lock. */
+struct kfsw_health_startup_status {
+	/** One of @ref kfsw_health_phase. */
+	uint8_t phase;
+	/** Current (or failed) stage ID; stages only move forward. */
+	uint8_t stage_id;
+	/** One of @ref kfsw_health_startup_failure. */
+	uint8_t failure;
+	/** Current (or failed) stage name. */
+	char stage[KFSW_HEALTH_NAME_SIZE];
+	/** Budget of that stage. */
+	uint32_t budget_ms;
+	/** Time spent in it so far (frozen at the failure when latched). */
+	uint32_t elapsed_ms;
+	/** Time from startup begin to runtime, or so far. */
+	uint32_t total_ms;
+};
+
+/**
+ * @brief Take the watchdog over and time the first startup stage.
+ *
+ * Call right after the watchdog is armed. The supervisor thread takes the
+ * watchdog over from the platform keep-alive; this waits for it at most
+ * CONFIG_KFSW_HEALTH_TAKEOVER_TIMEOUT_MS. From here on, a stage that runs past
+ * its budget latches a startup failure and starves the watchdog; nothing
+ * clears that but a reset.
+ *
+ * @retval 0 Startup supervision runs.
+ * @retval -EINVAL Bad name, zero budget.
+ * @retval -EALREADY Startup or supervision has already begun.
+ * @retval -ETIMEDOUT The takeover was not acknowledged; failure latched.
+ * @retval -ENODEV No watchdog; failure latched (no reset can be guaranteed).
+ * @retval other The takeover failed; failure latched.
+ */
+int kfsw_health_startup_begin(uint8_t stage_id, const char *name, uint32_t budget_ms);
+
+/**
+ * @brief End the current stage and time the next one.
+ *
+ * IDs only move forward, so disabled stages may be skipped; a repeated report
+ * cannot renew a budget.
+ *
+ * @retval 0 The next stage is timed.
+ * @retval -EINVAL Bad name or zero budget.
+ * @retval -EPERM Not in startup, or the ID does not move forward.
+ * @retval -ETIMEDOUT The current stage had already expired; failure latched.
+ */
+int kfsw_health_startup_next(uint8_t stage_id, const char *name, uint32_t budget_ms);
+
+/** @brief Copy the startup progress. */
+int kfsw_health_get_startup_status(struct kfsw_health_startup_status *status);
+
+/** @brief Name of a phase, for the shell. */
+const char *kfsw_health_phase_name(enum kfsw_health_phase phase);
+
+/** Name the system workqueue heartbeat reports under. */
+#define KFSW_HEALTH_QUEUE_COMPONENT "sys_workq"
+
+#if CONFIG_KFSW_HEALTH_TIMING
+/** One completed startup stage. */
+struct kfsw_health_stage_sample {
+	uint8_t stage_id;
+	char stage[KFSW_HEALTH_NAME_SIZE];
+	uint32_t budget_ms;
+	uint32_t duration_ms;
+};
+
+/** Supervision timing, for characterising the provisional limits. */
+struct kfsw_health_timing {
+	/** Completed stage samples kept. */
+	uint8_t samples;
+	/** Stages completed after the sample store was full. */
+	uint32_t overflow;
+	/** Startup begin to takeover acknowledged. */
+	uint32_t takeover_ms;
+	/** Evaluations timed. */
+	uint32_t evaluations;
+	/** Longest delay past the scheduled evaluation time. */
+	uint32_t evaluation_late_max_ms;
+	/** Longest evaluation, in microseconds. */
+	uint32_t evaluation_max_us;
+	/** Longest gap between system workqueue heartbeats. */
+	uint32_t queue_gap_max_ms;
+};
+
+/** @brief Copy the timing totals. */
+int kfsw_health_get_timing(struct kfsw_health_timing *timing);
+
+/** @brief Copy one completed stage sample, oldest first. -ENOENT past the end. */
+int kfsw_health_get_stage_sample(uint8_t index, struct kfsw_health_stage_sample *sample);
+#endif
 
 /**
  * @brief Read a consistent snapshot of the service.
