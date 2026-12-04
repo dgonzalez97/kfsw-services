@@ -64,6 +64,7 @@ enum kfsw_ftp_wire_status {
 	 * cannot tell a full directory from a failing filesystem.
 	 */
 	KFSW_FTP_STATUS_NOT_EMPTY = 14,
+	KFSW_FTP_STATUS_DENIED = 15,
 };
 
 /*

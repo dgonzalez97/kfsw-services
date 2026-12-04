@@ -48,8 +48,13 @@ static void serve_packet(csp_conn_t *connection, csp_packet_t *packet)
 		return;
 	}
 
-	(void)kfsw_fwu_lite_handle_peer((uint16_t)csp_conn_src(connection), &request, &reply,
-					receipt_data);
+	const struct kfsw_command_source source = {
+		.node = packet->id.src,
+		.via_csp = true,
+		.authenticated = (packet->id.flags & CSP_FHMAC) != 0U,
+		.interface = kfsw_csp_packet_ingress(packet),
+	};
+	(void)kfsw_fwu_lite_handle_source(&source, &request, &reply, receipt_data);
 
 	response = csp_buffer_get(0);
 	if (response == NULL) {

@@ -259,6 +259,8 @@ int kfsw_ftp_validate_path(const char *path, bool allow_root)
 int kfsw_ftp_wire_status_to_errno(uint8_t status)
 {
 	switch (status) {
+	case KFSW_FTP_STATUS_DENIED:
+		return -EACCES;
 	case KFSW_FTP_STATUS_OK:
 		return 0;
 	case KFSW_FTP_STATUS_INVALID_REQUEST:
@@ -298,6 +300,8 @@ uint8_t kfsw_ftp_errno_to_wire_status(int error)
 	const int positive_error = (error < 0) ? -error : error;
 
 	switch (positive_error) {
+	case EACCES:
+		return KFSW_FTP_STATUS_DENIED;
 	case 0:
 		return KFSW_FTP_STATUS_OK;
 	case EINVAL:

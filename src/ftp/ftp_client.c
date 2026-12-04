@@ -468,6 +468,17 @@ int kfsw_ftp_put(uint16_t node, const char *local_path, const char *remote_path,
 	}
 	if (result == 0) {
 		result = await_transfer_result(&link, KFSW_FTP_OP_PUT_RESULT, &transfer);
+#if CONFIG_KFSW_FWU_STANDARD
+		if (result != 0 &&
+		    kfsw_ftp_path_is_firmware((const uint8_t *)remote_path,
+					      (uint16_t)strlen(remote_path)) &&
+		    (result == -ETIMEDOUT || result == -ECONNRESET || result == -EBADMSG)) {
+			kfsw_log_warning(
+				"Firmware PUT outcome-unknown request %u node %u; do not retry",
+				request.request_id, node);
+			result = -EINPROGRESS;
+		}
+#endif
 	}
 	kfsw_ftp_link_close(&link);
 	if (result == 0) {

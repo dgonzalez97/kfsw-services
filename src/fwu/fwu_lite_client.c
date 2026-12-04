@@ -5,6 +5,8 @@
 #include <kfsw/comms/csp.h>
 #include <kfsw/platform/storage.h>
 #include <kfsw/services/fwu_lite.h>
+#define KFSW_LOG_MODULE KFSW_LOG_MODULE_FWU
+#include <kfsw/services/log.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
@@ -47,6 +49,8 @@ static int next_request(struct kfsw_fwu_lite_message *request, uint8_t opcode,
 static int remote_error(uint8_t status)
 {
 	switch (status) {
+	case KFSW_FWU_LITE_STATUS_OUTCOME_UNKNOWN:
+		return -EINPROGRESS;
 	case KFSW_FWU_LITE_STATUS_OK:
 		return 0;
 	case KFSW_FWU_LITE_STATUS_NOT_FOUND:
@@ -200,6 +204,15 @@ static int retry(csp_conn_t *connection, const struct kfsw_fwu_lite_message *req
 {
 	for (unsigned int attempt = 0U;; attempt++) {
 		int result = exchange(connection, request, status, image, accepted, crc);
+		if (request->opcode == KFSW_FWU_LITE_OP_START_FLASHING &&
+		    (result == -ETIMEDOUT || result == -EPROTONOSUPPORT ||
+		     result == -EINPROGRESS)) {
+			kfsw_log_warning(
+				"Activation outcome-unknown request %u transfer %u generation "
+				"%u; do not retry",
+				request->request_id, request->transfer_id, request->generation);
+			return -EINPROGRESS;
+		}
 		if (result != -ETIMEDOUT || attempt >= kfsw_fwu_lite_get_retries()) {
 			return result;
 		}

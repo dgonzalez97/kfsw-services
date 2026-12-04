@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <kfsw/services/authority.h>
 
 #if CONFIG_KFSW_PARAM
 #include <kfsw/services/parameter.h>
@@ -54,7 +55,7 @@ enum kfsw_command_type {
 struct kfsw_command_stats {
 	/** Recorded dispatch outcomes, including pre-handler refusals. */
 	uint32_t invoked;
-	/** Outcomes with a status other than OK, UNKNOWN or DENIED. */
+	/** Outcomes with a status other than OK, ACCEPTED, UNKNOWN or DENIED. */
 	uint32_t failed;
 	/** Outcomes with KFSW_COMMAND_UNKNOWN status. */
 	uint32_t unknown;
@@ -73,6 +74,10 @@ enum kfsw_command_status {
 	KFSW_COMMAND_BUSY = 4,
 	KFSW_COMMAND_FAILED = 5,
 	KFSW_COMMAND_UNAVAILABLE = 6,
+	/** Effect scheduled; completion must be reconciled after restart. */
+	KFSW_COMMAND_ACCEPTED = 7,
+	/** Effect may have occurred. Never automatically retry. */
+	KFSW_COMMAND_OUTCOME_UNKNOWN = 8,
 };
 
 /**
@@ -86,10 +91,15 @@ enum kfsw_event_command_id {
 	KFSW_EVENT_COMMAND_UNKNOWN = 2,
 	/** A request was refused before any handler ran. */
 	KFSW_EVENT_COMMAND_REJECTED = 3,
+	/** Refusal payload: class at byte 5, flags at 6 (CSP/HMAC/shell bits 0/1/2),
+	 * followed by up to nine bytes of the ingress name, zero padded. */
+	KFSW_EVENT_COMMAND_AUTHORITY_REFUSED = 4,
 };
 
 /** Command flags. */
 #define KFSW_COMMAND_FLAG_MUTATING BIT(0)
+/** Irreversible effects require ingress authority before the handler runs. */
+#define KFSW_COMMAND_FLAG_IRREVERSIBLE BIT(1)
 
 /** Longest claim owner name, including the terminator. */
 #define KFSW_COMMAND_CLAIM_NAME_MAX 32U
@@ -131,22 +141,13 @@ struct kfsw_command_arg {
 	} value;
 };
 
-/**
- * Where a request came from. There is no authentication yet, so handlers must
- * not trust any particular source.
- */
-struct kfsw_command_source {
-	/** CSP node that issued the request, or 0 for a local invocation. */
-	uint16_t node;
-	/** End-to-end command identity, separate from link protection. Currently false. */
-	bool authenticated;
-	/** Set by the CSP front end; false for shell and procedure calls. */
-	bool via_csp;
-};
-
 /** Command result. */
 struct kfsw_command_result {
 	enum kfsw_command_status status;
+	/** Client request correlation. Zero for local calls. */
+	uint16_t request_id;
+	/** Server ticket for v2; zero for legacy/local calls. Volatile per boot. */
+	uint64_t ticket;
 	/** Optional short human-readable detail. May be left empty. */
 	char detail[KFSW_COMMAND_MAX_DETAIL_SIZE];
 };
@@ -173,6 +174,8 @@ struct kfsw_command_definition {
 	/** Description shown by `cmd list`. */
 	const char *help;
 	uint32_t flags;
+	/** Policy class when IRREVERSIBLE is set; zero uses the general policy. */
+	enum kfsw_authority_class authority;
 	uint8_t arg_count;
 	/** Expected type of each argument, in order. */
 	const enum kfsw_command_type *arg_types;
@@ -191,6 +194,8 @@ struct kfsw_command_info {
 	const char *name;
 	const char *help;
 	uint32_t flags;
+	/** Policy class when IRREVERSIBLE is set; zero uses the general policy. */
+	enum kfsw_authority_class authority;
 	uint8_t arg_count;
 	/** Expected type of each argument, so a front end can convert its input. */
 	const enum kfsw_command_type *arg_types;
@@ -338,7 +343,10 @@ int kfsw_command_invoke_remote(uint16_t node, const char *name, const struct kfs
 /**
  * Invoke using a reserved server ticket, with at most three attempts per phase.
  * Requires retry support and entropy on both peers; never falls back to legacy.
- * A timeout may leave the outcome unknown. Calling this again is a new operation.
+ * Irreversible EXECUTE is sent once. A transport failure reports OUTCOME_UNKNOWN
+ * and must be reconciled, never automatically retried. Other operations may
+ * retry with the same ticket. Tickets are volatile, scoped to this server boot;
+ * durable exactly-once across reset is not provided. Calling again is a new operation.
  */
 int kfsw_command_invoke_remote_retry(uint16_t node, const char *name,
 				     const struct kfsw_command_arg *args, size_t arg_count,

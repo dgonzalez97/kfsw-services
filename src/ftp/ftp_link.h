@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <kfsw/services/authority.h>
 
 #include "ftp_internal.h"
 
@@ -20,6 +21,8 @@ struct kfsw_ftp_link {
 	void *connection;
 	/** Stable transport peer node, independent of connection lifetime. */
 	uint16_t peer;
+	/** Provenance of the most recently received message. */
+	struct kfsw_command_source source;
 };
 
 /** One listening endpoint. Only the backend uses the handle. */

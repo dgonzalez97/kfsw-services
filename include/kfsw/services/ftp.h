@@ -176,6 +176,9 @@ int kfsw_ftp_remove(uint16_t node, const char *path);
  * An interrupted transfer leaves a partial file on the receiving node, and the
  * next call for the same file continues from it instead of starting again. The
  * partial is only continued when it belongs to this same content.
+ * Firmware PUT requires activation authority and is not resumed. A lost final
+ * firmware receipt returns -EINPROGRESS (outcome-unknown); reconcile boot/image
+ * state before a new operation. No automatic retry is performed.
  */
 int kfsw_ftp_put(uint16_t node, const char *local_path, const char *remote_path,
 		 struct kfsw_ftp_transfer_result *result);

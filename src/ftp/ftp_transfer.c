@@ -205,6 +205,10 @@ int kfsw_ftp_transfer_open_firmware_sink(struct kfsw_ftp_transfer *transfer)
 	if (transfer->link == NULL) {
 		return -EINVAL;
 	}
+	result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, &transfer->link->source);
+	if (result != 0) {
+		return result;
+	}
 	owner.peer = transfer->link->peer;
 	result = retry_firmware_cleanup(owner.peer);
 	if (result != 0) {
@@ -285,7 +289,12 @@ int kfsw_ftp_transfer_finish(struct kfsw_ftp_transfer *transfer, const char *tar
 
 		/* No file was opened; the update service handles a rejected image. */
 		if (result == 0) {
-			result = kfsw_fwu_session_verify(&transfer->firmware_handle, &status);
+			result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U,
+						      &transfer->link->source);
+			if (result == 0) {
+				result = kfsw_fwu_session_verify(&transfer->firmware_handle,
+								 &status);
+			}
 			if (result == 0) {
 				result = kfsw_fwu_session_activate(&transfer->firmware_handle,
 								   &status);

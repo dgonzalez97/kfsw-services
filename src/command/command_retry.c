@@ -30,7 +30,8 @@ static bool matches(const struct kfsw_command_ticket *entry,
 	       (memcmp(entry->payload, request->payload, entry->size) == 0);
 }
 
-void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache, uint16_t source,
+void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache,
+				 const struct kfsw_command_source *source,
 				 const struct kfsw_command_message *request, uint64_t new_ticket,
 				 int64_t now, uint64_t *ticket, struct kfsw_command_result *result)
 {
@@ -38,7 +39,7 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache, uint16_
 	struct kfsw_command_ticket *free_entry = NULL;
 	struct kfsw_command_arg args[KFSW_COMMAND_MAX_ARGS];
 	char text[KFSW_COMMAND_MAX_ARGS][KFSW_COMMAND_MAX_TEXT_SIZE + 1U];
-	struct kfsw_command_source origin = {.node = source, .via_csp = true};
+	struct kfsw_command_info info;
 	bool collision = false;
 	int count;
 
@@ -52,6 +53,12 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache, uint16_
 		result->status = KFSW_COMMAND_INVALID_ARGUMENT;
 		return;
 	}
+	if (kfsw_command_is_irreversible(request->command_id, &info) &&
+	    kfsw_authority_check(info.authority, info.id, source) != 0) {
+		result->status = KFSW_COMMAND_DENIED;
+		strcpy(result->detail, "ingress authority refused");
+		return;
+	}
 	for (size_t i = 0; i < ARRAY_SIZE(cache->entries); i++) {
 		struct kfsw_command_ticket *candidate = &cache->entries[i];
 
@@ -62,7 +69,7 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache, uint16_
 			continue;
 		}
 		collision |= candidate->ticket == new_ticket;
-		if ((candidate->source == source) &&
+		if ((candidate->source == source->node) &&
 		    (((request->opcode == KFSW_COMMAND_OP_PREPARE) &&
 		      (candidate->nonce == request->token)) ||
 		     ((request->opcode == KFSW_COMMAND_OP_EXECUTE) &&
@@ -78,6 +85,11 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache, uint16_
 		*ticket = entry->ticket;
 		if (request->opcode == KFSW_COMMAND_OP_PREPARE) {
 			result->status = KFSW_COMMAND_OK;
+			return;
+		}
+		if (entry->started && !entry->complete) {
+			result->status = KFSW_COMMAND_OUTCOME_UNKNOWN;
+			strcpy(result->detail, "execution interrupted; reconcile, do not retry");
 			return;
 		}
 		if (entry->complete) {
@@ -102,7 +114,7 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache, uint16_
 		entry->nonce = request->token;
 		entry->ticket = new_ticket;
 		entry->expires = now + CONFIG_KFSW_COMMAND_RETRY_WINDOW_MS;
-		entry->source = source;
+		entry->source = source->node;
 		entry->command = request->command_id;
 		entry->request = request->request_id;
 		entry->size = request->payload_size;
@@ -112,15 +124,20 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache, uint16_
 		result->status = KFSW_COMMAND_OK;
 		return;
 	} else {
-		strcpy(result->detail, "ticket expired or unknown; outcome may be unknown");
+		result->status = KFSW_COMMAND_OUTCOME_UNKNOWN;
+		strcpy(result->detail, "ticket expired or unknown; reconcile, do not retry");
 		return;
 	}
 	count = kfsw_command_decode_args(request, args, ARRAY_SIZE(args), text);
 	if (count < 0) {
 		result->status = KFSW_COMMAND_INVALID_ARGUMENT;
-	} else if (kfsw_command_invoke_id(request->command_id, args, (size_t)count, &origin,
-					  result) == -EBUSY) {
-		return;
+	} else {
+		entry->started = true;
+		if (kfsw_command_invoke_id(request->command_id, args, (size_t)count, source,
+					   result) == -EBUSY) {
+			entry->started = false;
+			return;
+		}
 	}
 	entry->result = *result;
 	entry->complete = true;

@@ -104,6 +104,12 @@ int kfsw_ftp_link_receive(struct kfsw_ftp_link *link, struct kfsw_ftp_link_frame
 		csp_buffer_free(packet);
 		return result;
 	}
+	link->source = (struct kfsw_command_source){
+		.node = packet->id.src,
+		.via_csp = true,
+		.authenticated = (packet->id.flags & CSP_FHMAC) != 0U,
+		.interface = kfsw_csp_packet_ingress(packet),
+	};
 	frame->buffer = packet;
 	return 0;
 }

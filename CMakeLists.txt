@@ -1,4 +1,5 @@
 set(kfsw_services_sources
+    src/command/authority.c
     src/boot.c
     src/boot_diagnostics.c
     src/log.c

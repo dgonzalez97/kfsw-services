@@ -2,6 +2,7 @@
 #define KFSW_SERVICES_FWU_LITE_H
 
 #include <kfsw/services/fwu.h>
+#include <kfsw/services/authority.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,6 +53,8 @@ enum kfsw_fwu_lite_status {
 	KFSW_FWU_LITE_STATUS_OWNER = 8,
 	KFSW_FWU_LITE_STATUS_STALE = 9,
 	KFSW_FWU_LITE_STATUS_NOT_FOUND = 10,
+	/** Activation may have happened; reconcile before another request. */
+	KFSW_FWU_LITE_STATUS_OUTCOME_UNKNOWN = 11,
 };
 
 /** Decoded message. Payload points into the input buffer; no allocation. */
@@ -86,10 +89,15 @@ int kfsw_fwu_lite_receipt(const struct kfsw_fwu_lite_message *reply,
 			  struct kfsw_fwu_status *status);
 /** Compare artifact descriptors, including mandatory digest and block size. */
 bool kfsw_fwu_lite_same_image(const struct kfsw_fwu_image *a, const struct kfsw_fwu_image *b);
-/** Apply a request using transport-supplied stable peer identity. Reply payload
- * is written to caller-owned receipt_data (at least 56 bytes). Direct calls
- * enforce the same shape checks as the decoder. No session state lives here.
+/** Apply a request with transport-supplied provenance and activation authority.
+ * Reply payload is written to caller-owned receipt_data (at least 56 bytes).
+ * Direct calls enforce the same shape checks as the decoder.
  */
+int kfsw_fwu_lite_handle_source(const struct kfsw_command_source *source,
+				const struct kfsw_fwu_lite_message *request,
+				struct kfsw_fwu_lite_message *reply, uint8_t *receipt_data);
+
+/** Address-only compatibility entry point. Activation is denied without ingress. */
 int kfsw_fwu_lite_handle_peer(uint16_t peer, const struct kfsw_fwu_lite_message *request,
 			      struct kfsw_fwu_lite_message *reply, uint8_t *receipt_data);
 /** Stable lowercase status name, or "unknown". */
@@ -124,6 +132,10 @@ int kfsw_fwu_lite_remote_status(uint16_t node, const struct kfsw_fwu_handle *han
 /** Explicit operations on an exact receipt handle; NULL is invalid. */
 int kfsw_fwu_lite_remote_verify(uint16_t node, const struct kfsw_fwu_handle *handle,
 				struct kfsw_fwu_status *status);
+/** Request activation once. -EINPROGRESS means outcome-unknown; reconcile
+ * request/transfer/generation and boot/image feedback before any new operation.
+ * A successful receipt confirms preparation, not a completed boot.
+ */
 int kfsw_fwu_lite_remote_activate(uint16_t node, const struct kfsw_fwu_handle *handle,
 				  struct kfsw_fwu_status *status);
 int kfsw_fwu_lite_remote_abort(uint16_t node, const struct kfsw_fwu_handle *handle,
