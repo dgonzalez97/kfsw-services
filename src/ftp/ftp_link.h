@@ -92,6 +92,9 @@ bool kfsw_ftp_link_is_open(const struct kfsw_ftp_link *link);
  */
 void kfsw_ftp_serve_connection(struct kfsw_ftp_link *link);
 
+/** Answer status during a transfer; refuse other requests as busy, then close. */
+void kfsw_ftp_serve_busy_connection(struct kfsw_ftp_link *link);
+
 /** Bind and listen on the file-transfer port with a one-connection backlog. */
 int kfsw_ftp_link_listen(struct kfsw_ftp_listener *listener);
 

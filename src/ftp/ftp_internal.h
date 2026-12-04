@@ -42,6 +42,10 @@ enum kfsw_ftp_opcode {
 	KFSW_FTP_OP_GET_RESULT = 15,
 	KFSW_FTP_OP_REMOVE_REQUEST = 16,
 	KFSW_FTP_OP_REMOVE_RESPONSE = 17,
+	KFSW_FTP_OP_GET_EXT_REQUEST = 18,
+	KFSW_FTP_OP_PUT_EXT_REQUEST = 19,
+	KFSW_FTP_OP_STATUS_REQUEST = 20,
+	KFSW_FTP_OP_STATUS_RESPONSE = 21,
 };
 
 enum kfsw_ftp_wire_status {
@@ -116,11 +120,28 @@ struct kfsw_ftp_transfer {
 	uint32_t offset;
 	uint32_t actual_crc32;
 	uint8_t data_opcode;
+	uint32_t source_offset;
+	uint32_t gap_ms;
+	bool server;
 	/* True when this upload goes to the firmware update slot instead of a file.
 	 */
 	bool firmware;
 	struct kfsw_fwu_handle firmware_handle;
 };
+
+/* Extended request payload: BE32 gap_ms, source offset, length; range flag 2.
+ * Status request flags: 0 client, 1 server. Response flags: active bit 0.
+ * Response offset/total_size/crc32: done/total/rate; data: BE32 transfer ID,
+ * BE32 signed last errno. Header request_id still identifies the query.
+ */
+#define KFSW_FTP_FLAG_RANGE 0x02U
+#define KFSW_FTP_OPTIONS_SIZE 12U
+void kfsw_ftp_status_begin(bool server, uint32_t request_id);
+void kfsw_ftp_status_progress(bool server, uint32_t done, uint32_t total);
+void kfsw_ftp_status_end(bool server, int error);
+int kfsw_ftp_options_check(const struct kfsw_ftp_options *options, bool upload);
+int kfsw_ftp_range_crc(const char *path, struct kfsw_ftp_workspace *workspace, uint32_t offset,
+		       uint32_t length, uint32_t *crc32);
 
 /* Wire codec, path policy and status mapping. */
 int kfsw_ftp_protocol_encode(uint8_t *buffer, size_t capacity,

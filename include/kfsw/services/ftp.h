@@ -59,6 +59,40 @@ struct kfsw_ftp_stat {
 	uint32_t crc32;
 };
 
+struct kfsw_ftp_transfer_result;
+
+/** Extended transfers use new opcodes; unsupported peers fail without fallback. */
+struct kfsw_ftp_options {
+	uint32_t gap_ms; /**< Delay before every data block, bounded by Kconfig. */
+	bool range;      /**< GET only: save exactly this range as a fresh destination. */
+	uint32_t offset;
+	uint32_t length;
+};
+
+/** Latest transfer on one side, retained until the next transfer or reboot.
+ * bytes_done includes resumed bytes; rate counts only bytes moved this attempt.
+ * active remains true through verification/commit. last_error is a negative errno.
+ */
+struct kfsw_ftp_status {
+	uint32_t request_id;
+	uint32_t bytes_done;
+	uint32_t bytes_total;
+	uint32_t rate_Bps;
+	int32_t last_error;
+	bool active;
+};
+
+/** Nonblocking local snapshot; server=false selects this node's client side. */
+int kfsw_ftp_status_local(bool server, struct kfsw_ftp_status *status);
+/** Query either side of a node over CSP, or directly for the local node. */
+int kfsw_ftp_status_query(uint16_t node, bool server, struct kfsw_ftp_status *status);
+int kfsw_ftp_put_ex(uint16_t node, const char *local_path, const char *remote_path,
+		    const struct kfsw_ftp_options *options,
+		    struct kfsw_ftp_transfer_result *result);
+int kfsw_ftp_get_ex(uint16_t node, const char *remote_path, const char *local_path,
+		    const struct kfsw_ftp_options *options,
+		    struct kfsw_ftp_transfer_result *result);
+
 struct kfsw_ftp_transfer_result {
 	uint32_t bytes;
 	uint32_t crc32;

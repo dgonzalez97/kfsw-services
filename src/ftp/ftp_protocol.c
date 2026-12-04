@@ -19,7 +19,7 @@ int kfsw_ftp_protocol_encode(uint8_t *buffer, size_t capacity,
 
 	if ((buffer == NULL) || (message == NULL) || (encoded_size == NULL) ||
 	    (message->opcode < KFSW_FTP_OP_MKDIR_REQUEST) ||
-	    (message->opcode > KFSW_FTP_OP_REMOVE_RESPONSE) ||
+	    (message->opcode > KFSW_FTP_OP_STATUS_RESPONSE) ||
 	    (message->path_size > KFSW_FTP_MAX_PATH_SIZE) ||
 	    (message->data_size > KFSW_FTP_CHUNK_SIZE) ||
 	    ((message->path_size != 0U) && (message->path == NULL)) ||
@@ -63,7 +63,7 @@ int kfsw_ftp_protocol_decode(const uint8_t *buffer, size_t size, struct kfsw_ftp
 	if (buffer[0] != KFSW_FTP_PROTOCOL_VERSION) {
 		return -EPROTONOSUPPORT;
 	}
-	if ((buffer[1] < KFSW_FTP_OP_MKDIR_REQUEST) || (buffer[1] > KFSW_FTP_OP_REMOVE_RESPONSE)) {
+	if ((buffer[1] < KFSW_FTP_OP_MKDIR_REQUEST) || (buffer[1] > KFSW_FTP_OP_STATUS_RESPONSE)) {
 		return -ENOTSUP;
 	}
 

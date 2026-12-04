@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <zephyr/kernel.h>
 
@@ -90,5 +91,81 @@ int kfsw_ftp_set_chunk_size(uint16_t chunk_size)
 		return result;
 	}
 	ftp_chunk_size = chunk_size;
+	return 0;
+}
+
+/* Two small snapshots; queries never take the client workspace mutex. */
+static struct k_spinlock status_lock;
+static struct {
+	struct kfsw_ftp_status value;
+	uint32_t started_ms;
+	uint32_t initial_bytes;
+	bool progressed;
+} status_slots[2];
+
+void kfsw_ftp_status_begin(bool server, uint32_t request_id)
+{
+	k_spinlock_key_t key = k_spin_lock(&status_lock);
+	memset(&status_slots[server], 0, sizeof(status_slots[server]));
+	status_slots[server].value.request_id = request_id;
+	status_slots[server].value.active = true;
+	status_slots[server].started_ms = k_uptime_get_32();
+	k_spin_unlock(&status_lock, key);
+}
+
+void kfsw_ftp_status_progress(bool server, uint32_t done, uint32_t total)
+{
+	k_spinlock_key_t key = k_spin_lock(&status_lock);
+	if (!status_slots[server].progressed) {
+		status_slots[server].initial_bytes = done;
+		status_slots[server].progressed = true;
+	}
+	status_slots[server].value.bytes_done = done;
+	status_slots[server].value.bytes_total = total;
+	k_spin_unlock(&status_lock, key);
+}
+
+static void update_rate(bool server)
+{
+	uint32_t elapsed = k_uptime_get_32() - status_slots[server].started_ms;
+	uint32_t moved = status_slots[server].value.bytes_done - status_slots[server].initial_bytes;
+	status_slots[server].value.rate_Bps =
+		elapsed == 0 ? 0 : (uint32_t)(((uint64_t)moved * 1000U) / elapsed);
+}
+
+void kfsw_ftp_status_end(bool server, int error)
+{
+	k_spinlock_key_t key = k_spin_lock(&status_lock);
+	update_rate(server);
+	status_slots[server].value.last_error = error;
+	status_slots[server].value.active = false;
+	k_spin_unlock(&status_lock, key);
+}
+
+int kfsw_ftp_status_local(bool server, struct kfsw_ftp_status *status)
+{
+	if (status == NULL) {
+		return -EINVAL;
+	}
+	k_spinlock_key_t key = k_spin_lock(&status_lock);
+	if (status_slots[server].value.active) {
+		update_rate(server);
+	}
+	*status = status_slots[server].value;
+	k_spin_unlock(&status_lock, key);
+	return 0;
+}
+
+int kfsw_ftp_options_check(const struct kfsw_ftp_options *options, bool upload)
+{
+	if (options == NULL) {
+		return 0;
+	}
+	if (options->gap_ms > CONFIG_KFSW_FTP_MAX_GAP_MS ||
+	    (options->range && (upload || options->length > CONFIG_KFSW_FTP_MAX_RANGE_BYTES ||
+				options->offset > UINT32_MAX - options->length)) ||
+	    (!options->range && (options->offset != 0U || options->length != 0U))) {
+		return -EINVAL;
+	}
 	return 0;
 }

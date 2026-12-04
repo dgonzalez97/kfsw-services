@@ -86,6 +86,11 @@ static int receive_response(struct kfsw_ftp_link *link, uint8_t expected_opcode,
 	if (result != 0) {
 		return result;
 	}
+	if (frame->message.opcode == KFSW_FTP_OP_GET_RESULT && frame->message.request_id == 0U &&
+	    frame->message.status == KFSW_FTP_STATUS_UNSUPPORTED) {
+		kfsw_ftp_link_release(frame);
+		return -ENOTSUP;
+	}
 	if ((frame->message.opcode != expected_opcode) ||
 	    (frame->message.request_id != request_id)) {
 		kfsw_ftp_link_release(frame);
@@ -347,6 +352,11 @@ static int await_put_ready(struct kfsw_ftp_link *link, struct kfsw_ftp_transfer 
 	if (result != 0) {
 		return result;
 	}
+	if (frame.message.opcode == KFSW_FTP_OP_GET_RESULT && frame.message.request_id == 0U &&
+	    frame.message.status == KFSW_FTP_STATUS_UNSUPPORTED) {
+		kfsw_ftp_link_release(&frame);
+		return -ENOTSUP;
+	}
 	if ((frame.message.request_id != transfer->request_id) ||
 	    ((frame.message.opcode != KFSW_FTP_OP_PUT_READY) &&
 	     (frame.message.opcode != KFSW_FTP_OP_PUT_RESULT))) {
@@ -421,12 +431,13 @@ static void record_transfer_event(uint16_t event_id, uint16_t node, uint32_t byt
 #endif
 }
 
-int kfsw_ftp_put(uint16_t node, const char *local_path, const char *remote_path,
-		 struct kfsw_ftp_transfer_result *transfer_result)
+int kfsw_ftp_put_ex(uint16_t node, const char *local_path, const char *remote_path,
+		    const struct kfsw_ftp_options *options,
+		    struct kfsw_ftp_transfer_result *transfer_result)
 {
 	struct kfsw_ftp_link link = {0};
 	struct kfsw_ftp_message request = {
-		.opcode = KFSW_FTP_OP_PUT_REQUEST,
+		.opcode = options ? KFSW_FTP_OP_PUT_EXT_REQUEST : KFSW_FTP_OP_PUT_REQUEST,
 		.request_id = allocate_request_id(),
 	};
 	struct kfsw_ftp_transfer transfer = {
@@ -436,9 +447,10 @@ int kfsw_ftp_put(uint16_t node, const char *local_path, const char *remote_path,
 		.data_opcode = KFSW_FTP_OP_PUT_DATA,
 	};
 	uint32_t started_ms;
+	uint8_t option_data[KFSW_FTP_OPTIONS_SIZE];
 	int result;
 
-	if (transfer_result == NULL) {
+	if (transfer_result == NULL || kfsw_ftp_options_check(options, true) != 0) {
 		return -EINVAL;
 	}
 	if (is_local_node(node)) {
@@ -447,9 +459,18 @@ int kfsw_ftp_put(uint16_t node, const char *local_path, const char *remote_path,
 	memset(transfer_result, 0, sizeof(*transfer_result));
 	k_mutex_lock(&kfsw_ftp_client_lock, K_FOREVER);
 	started_ms = k_uptime_get_32();
+	kfsw_ftp_status_begin(false, request.request_id);
 	result = validate_client(node);
 	if (result == 0) {
 		result = prepare_upload(local_path, remote_path, &request, &transfer);
+	}
+	if (result == 0 && options != NULL) {
+		sys_put_be32(options->gap_ms, option_data);
+		sys_put_be32(options->offset, option_data + 4);
+		sys_put_be32(options->length, option_data + 8);
+		request.data = option_data;
+		request.data_size = sizeof(option_data);
+		transfer.gap_ms = options->gap_ms;
 	}
 	if (result == 0) {
 		result = kfsw_ftp_link_connect(&link, node);
@@ -489,6 +510,7 @@ int kfsw_ftp_put(uint16_t node, const char *local_path, const char *remote_path,
 		record_transfer_event(KFSW_EVENT_FTP_TRANSFER_FAILED, node, transfer.offset,
 				      (uint32_t)(-result), true);
 	}
+	kfsw_ftp_status_end(false, result);
 	k_mutex_unlock(&kfsw_ftp_client_lock);
 	return result;
 }
@@ -564,6 +586,11 @@ static int await_get_info(struct kfsw_ftp_link *link, struct kfsw_ftp_transfer *
 	if (result != 0) {
 		return result;
 	}
+	if (frame.message.opcode == KFSW_FTP_OP_GET_RESULT && frame.message.request_id == 0U &&
+	    frame.message.status == KFSW_FTP_STATUS_UNSUPPORTED) {
+		kfsw_ftp_link_release(&frame);
+		return -ENOTSUP;
+	}
 	if ((frame.message.request_id != transfer->request_id) ||
 	    ((frame.message.opcode != KFSW_FTP_OP_GET_INFO) &&
 	     (frame.message.opcode != KFSW_FTP_OP_GET_RESULT))) {
@@ -573,8 +600,9 @@ static int await_get_info(struct kfsw_ftp_link *link, struct kfsw_ftp_transfer *
 		if ((result == 0) && (frame.message.opcode == KFSW_FTP_OP_GET_INFO)) {
 			transfer->total_size = frame.message.total_size;
 			transfer->crc32 = frame.message.crc32;
-			if ((frame.message.offset != 0U) &&
-			    (frame.message.offset != claimed_offset)) {
+			if (frame.message.offset > frame.message.total_size ||
+			    ((frame.message.offset != 0U) &&
+			     (frame.message.offset != claimed_offset))) {
 				result = -EBADMSG;
 			} else {
 				transfer->offset = frame.message.offset;
@@ -605,12 +633,13 @@ static int prepare_partial(struct kfsw_ftp_transfer *transfer, uint32_t partial_
 					   transfer->crc32);
 }
 
-int kfsw_ftp_get(uint16_t node, const char *remote_path, const char *local_path,
-		 struct kfsw_ftp_transfer_result *transfer_result)
+int kfsw_ftp_get_ex(uint16_t node, const char *remote_path, const char *local_path,
+		    const struct kfsw_ftp_options *options,
+		    struct kfsw_ftp_transfer_result *transfer_result)
 {
 	struct kfsw_ftp_link link = {0};
 	struct kfsw_ftp_message request = {
-		.opcode = KFSW_FTP_OP_GET_REQUEST,
+		.opcode = options ? KFSW_FTP_OP_GET_EXT_REQUEST : KFSW_FTP_OP_GET_REQUEST,
 		.request_id = allocate_request_id(),
 	};
 	struct kfsw_ftp_transfer transfer = {
@@ -620,10 +649,12 @@ int kfsw_ftp_get(uint16_t node, const char *remote_path, const char *local_path,
 		.data_opcode = KFSW_FTP_OP_GET_DATA,
 	};
 	uint32_t partial_crc32 = 0U;
+	bool range_note_created = false;
 	uint32_t started_ms;
+	uint8_t option_data[KFSW_FTP_OPTIONS_SIZE];
 	int result;
 
-	if (transfer_result == NULL) {
+	if (transfer_result == NULL || kfsw_ftp_options_check(options, false) != 0) {
 		return -EINVAL;
 	}
 	if (is_local_node(node)) {
@@ -632,9 +663,24 @@ int kfsw_ftp_get(uint16_t node, const char *remote_path, const char *local_path,
 	memset(transfer_result, 0, sizeof(*transfer_result));
 	k_mutex_lock(&kfsw_ftp_client_lock, K_FOREVER);
 	started_ms = k_uptime_get_32();
+	kfsw_ftp_status_begin(false, request.request_id);
 	result = validate_client(node);
 	if (result == 0) {
 		result = prepare_download(remote_path, local_path, &request, &partial_crc32);
+	}
+	if (result == 0 && options != NULL) {
+		sys_put_be32(options->gap_ms, option_data);
+		sys_put_be32(options->offset, option_data + 4);
+		sys_put_be32(options->length, option_data + 8);
+		request.data = option_data;
+		request.data_size = sizeof(option_data);
+		transfer.gap_ms = options->gap_ms;
+		if (options->range) {
+			request.flags = KFSW_FTP_FLAG_RANGE;
+			request.offset = 0;
+			request.total_size = 0;
+			request.crc32 = 0;
+		}
 	}
 	if (result == 0) {
 		result = kfsw_ftp_link_connect(&link, node);
@@ -645,12 +691,17 @@ int kfsw_ftp_get(uint16_t node, const char *remote_path, const char *local_path,
 	if (result == 0) {
 		result = await_get_info(&link, &transfer, request.offset);
 	}
+	if (result == 0 && options != NULL && options->range &&
+	    (transfer.total_size != options->length || transfer.offset != 0U)) {
+		result = -EBADMSG;
+	}
 	if (result == 0) {
 		result = kfsw_ftp_check_space(client_workspace.path,
 					      transfer.total_size - transfer.offset);
 	}
 	if (result == 0) {
 		result = prepare_partial(&transfer, partial_crc32);
+		range_note_created = result == 0 && options != NULL && options->range;
 	}
 	if (result == 0) {
 		result = kfsw_ftp_transfer_open_sink(&transfer, client_workspace.temporary_path);
@@ -668,6 +719,10 @@ int kfsw_ftp_get(uint16_t node, const char *remote_path, const char *local_path,
 		result = kfsw_ftp_transfer_finish(&transfer, client_workspace.path,
 						  client_workspace.temporary_path, result);
 	}
+	/* A range partial must never be offered as a whole-file resume claim. */
+	if (range_note_created) {
+		kfsw_ftp_partial_note_remove(client_workspace.path);
+	}
 	kfsw_ftp_link_close(&link);
 	if (result == 0) {
 		report_transfer(transfer_result, transfer.offset, transfer.actual_crc32,
@@ -678,6 +733,67 @@ int kfsw_ftp_get(uint16_t node, const char *remote_path, const char *local_path,
 		record_transfer_event(KFSW_EVENT_FTP_TRANSFER_FAILED, node, transfer.offset,
 				      (uint32_t)(-result), true);
 	}
+	kfsw_ftp_status_end(false, result);
 	k_mutex_unlock(&kfsw_ftp_client_lock);
+	return result;
+}
+
+int kfsw_ftp_put(uint16_t node, const char *local_path, const char *remote_path,
+		 struct kfsw_ftp_transfer_result *result)
+{
+	return kfsw_ftp_put_ex(node, local_path, remote_path, NULL, result);
+}
+
+int kfsw_ftp_get(uint16_t node, const char *remote_path, const char *local_path,
+		 struct kfsw_ftp_transfer_result *result)
+{
+	return kfsw_ftp_get_ex(node, remote_path, local_path, NULL, result);
+}
+
+int kfsw_ftp_status_query(uint16_t node, bool server, struct kfsw_ftp_status *status)
+{
+	struct kfsw_ftp_link link = {0};
+	struct kfsw_ftp_link_frame frame = {0};
+	struct kfsw_ftp_message request = {
+		.opcode = KFSW_FTP_OP_STATUS_REQUEST,
+		.flags = server ? 1U : 0U,
+		.request_id = allocate_request_id(),
+	};
+	int result;
+	if (status == NULL) {
+		return -EINVAL;
+	}
+	if (is_local_node(node)) {
+		return kfsw_ftp_status_local(server, status);
+	}
+	result = validate_client(node);
+	if (result == 0) {
+		result = kfsw_ftp_link_connect(&link, node);
+	}
+	if (result == 0) {
+		result = kfsw_ftp_link_send(&link, &request);
+	}
+	if (result == 0) {
+		result = receive_response(&link, KFSW_FTP_OP_STATUS_RESPONSE, request.request_id,
+					  &frame);
+	}
+	if (result == 0) {
+		if (frame.message.flags > 1U || frame.message.path_size != 0U ||
+		    frame.message.data_size != 8U ||
+		    frame.message.offset > frame.message.total_size) {
+			result = -EBADMSG;
+		} else {
+			*status = (struct kfsw_ftp_status){
+				.request_id = sys_get_be32(frame.message.data),
+				.bytes_done = frame.message.offset,
+				.bytes_total = frame.message.total_size,
+				.rate_Bps = frame.message.crc32,
+				.last_error = (int32_t)sys_get_be32(frame.message.data + 4),
+				.active = frame.message.flags != 0U,
+			};
+		}
+	}
+	kfsw_ftp_link_release(&frame);
+	kfsw_ftp_link_close(&link);
 	return result;
 }

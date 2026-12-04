@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include <zephyr/fs/fs.h>
+#include <zephyr/kernel.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/util.h>
 
@@ -62,12 +63,14 @@ int kfsw_ftp_transfer_open_source(struct kfsw_ftp_transfer *transfer, const char
 	}
 	fs_file_t_init(&transfer->file);
 	result = fs_open(&transfer->file, source_path, FS_O_READ);
-	if ((result != 0) || (transfer->offset == 0U)) {
+	if ((result != 0) || ((transfer->offset == 0U) && (transfer->source_offset == 0U))) {
 		return result;
 	}
 
 	/* Continuing a transfer: skip what the far side already holds. */
-	result = fs_seek(&transfer->file, (off_t)transfer->offset, FS_SEEK_SET);
+	result =
+		fs_seek(&transfer->file,
+			(off_t)((uint64_t)transfer->source_offset + transfer->offset), FS_SEEK_SET);
 	if (result != 0) {
 		(void)fs_close(&transfer->file);
 	}
@@ -82,11 +85,13 @@ int kfsw_ftp_transfer_send(struct kfsw_ftp_transfer *transfer)
 	if ((transfer == NULL) || (transfer->workspace == NULL)) {
 		return -EINVAL;
 	}
+	kfsw_ftp_status_progress(transfer->server, transfer->offset, transfer->total_size);
 	while ((result == 0) && (transfer->offset < transfer->total_size)) {
 		/* The runtime chunk size can only be smaller than the buffer. */
-		ssize_t bytes_read = fs_read(
-			&transfer->file, transfer->workspace->chunk,
-			MIN((size_t)kfsw_ftp_get_chunk_size(), sizeof(transfer->workspace->chunk)));
+		ssize_t bytes_read = fs_read(&transfer->file, transfer->workspace->chunk,
+					     MIN(transfer->total_size - transfer->offset,
+						 MIN((size_t)kfsw_ftp_get_chunk_size(),
+						     sizeof(transfer->workspace->chunk))));
 		struct kfsw_ftp_message data_message = {
 			.opcode = transfer->data_opcode,
 			.request_id = transfer->request_id,
@@ -101,8 +106,12 @@ int kfsw_ftp_transfer_send(struct kfsw_ftp_transfer *transfer)
 			break;
 		}
 		data_message.data_size = (uint16_t)bytes_read;
+		if (transfer->gap_ms != 0U) {
+			k_sleep(K_MSEC(transfer->gap_ms));
+		}
 		result = kfsw_ftp_link_send(transfer->link, &data_message);
 		transfer->offset += (result == 0) ? (uint32_t)bytes_read : 0U;
+		kfsw_ftp_status_progress(transfer->server, transfer->offset, transfer->total_size);
 	}
 	close_result = fs_close(&transfer->file);
 	return (result != 0) ? result : close_result;
@@ -241,6 +250,7 @@ int kfsw_ftp_transfer_receive(struct kfsw_ftp_transfer *transfer)
 	if (transfer == NULL) {
 		return -EINVAL;
 	}
+	kfsw_ftp_status_progress(transfer->server, transfer->offset, transfer->total_size);
 	while ((result == 0) && (transfer->offset < transfer->total_size)) {
 		struct kfsw_ftp_link_frame frame;
 
@@ -267,6 +277,8 @@ int kfsw_ftp_transfer_receive(struct kfsw_ftp_transfer *transfer)
 				crc32_ieee_update(transfer->actual_crc32, frame.message.data,
 						  frame.message.data_size);
 			transfer->offset += frame.message.data_size;
+			kfsw_ftp_status_progress(transfer->server, transfer->offset,
+						 transfer->total_size);
 		}
 		kfsw_ftp_link_release(&frame);
 	}

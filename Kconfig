@@ -371,6 +371,23 @@ config KFSW_FTP
 
 if KFSW_FTP
 
+config KFSW_FTP_MAX_GAP_MS
+	int "Maximum requested FTP inter-block gap (ms)"
+	range 0 500
+	default 250
+	help
+	  PROVISIONAL B071 limit: 250 ms, below the minimum receive timeout
+	  when combined with normal link latency. Zero requests no pacing.
+	  Senders delay before each data block; legacy transfers remain unpaced.
+
+config KFSW_FTP_MAX_RANGE_BYTES
+	int "Maximum FTP byte range length"
+	range 1 2147483647
+	default 1048576
+	help
+	  PROVISIONAL B071 limit: 1 MiB per range request. Ranges do not resume.
+	  A zero-length range is allowed at any offset through EOF.
+
 config KFSW_FTP_CSP_PORT
 	int "CSP file transfer port"
 	range 1 CSP_PORT_MAX_BIND

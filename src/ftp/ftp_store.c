@@ -5,6 +5,7 @@
 
 #include <zephyr/fs/fs.h>
 #include <zephyr/sys/crc.h>
+#include <zephyr/sys/util.h>
 
 #include "ftp_internal.h"
 
@@ -411,4 +412,37 @@ int kfsw_ftp_local_list(const char *virtual_path, struct kfsw_ftp_workspace *wor
 		(void)kfsw_ftp_list_roots(visitor, context);
 	}
 	return close_result;
+}
+
+/* CRC covers only the requested bytes; reject short reads, including a file
+ * truncated after the server checked its size. No offset+length arithmetic. */
+int kfsw_ftp_range_crc(const char *path, struct kfsw_ftp_workspace *workspace, uint32_t offset,
+		       uint32_t length, uint32_t *crc32)
+{
+	struct fs_file_t file;
+	uint32_t crc = 0;
+	int result;
+	fs_file_t_init(&file);
+	result = fs_open(&file, path, FS_O_READ);
+	if (result != 0) {
+		return result;
+	}
+	result = fs_seek(&file, offset, FS_SEEK_SET);
+	while (result == 0 && length != 0U) {
+		ssize_t n = fs_read(&file, workspace->chunk, MIN(length, sizeof(workspace->chunk)));
+		if (n <= 0) {
+			result = n < 0 ? (int)n : -EIO;
+			break;
+		}
+		crc = crc32_ieee_update(crc, workspace->chunk, n);
+		length -= n;
+	}
+	int closed = fs_close(&file);
+	if (result == 0) {
+		result = closed;
+	}
+	if (result == 0) {
+		*crc32 = crc;
+	}
+	return result;
 }
