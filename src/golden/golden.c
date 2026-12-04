@@ -12,7 +12,8 @@
 #include <zephyr/sys/crc.h>
 
 #include <kfsw/services/boot.h>
-#if CONFIG_KFSW_BOOT_BUDGET
+/* Built with the boot store; KFSW_GOLDEN depends on it for the install guard. */
+#if CONFIG_KFSW_BOOT_STORE
 #include <kfsw/services/boot_budget.h>
 #endif
 #include <kfsw/services/fwu.h>
@@ -264,6 +265,11 @@ int kfsw_golden_install(void)
 
 	/* Serialize the copy and retain failed cleanup across explicit install attempts. */
 	k_mutex_lock(&install_lock, K_FOREVER);
+	result = kfsw_boot_budget_golden_check();
+	if (result != 0) {
+		k_mutex_unlock(&install_lock);
+		return result;
+	}
 	handle = pending_cleanup;
 	if (handle.generation != 0U) {
 		result = abort_install(&handle, &status);

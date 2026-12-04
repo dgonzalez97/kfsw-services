@@ -50,6 +50,12 @@ static uint8_t boot_confirmed;
 #if CONFIG_KFSW_BOOT_STORE
 static uint8_t boot_attempts_left;
 static uint8_t boot_attempts_max;
+static uint8_t boot_golden_blocked;
+
+static void sample_golden_blocked(void *value)
+{
+	*(uint8_t *)value = kfsw_boot_budget_golden_blocked();
+}
 
 static void sample_left(void *value)
 {
@@ -180,6 +186,15 @@ static void sample_trial_quarantined(void *value)
 
 static const struct kfsw_param_definition boot_param_definitions[] = {
 #if CONFIG_KFSW_BOOT_STORE
+	{
+		.offset = 0x3eU,
+		.type = KFSW_PARAM_U8,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "boot_golden_blocked",
+		.description = "Golden guard: 0 eligible, 1 pending, 255 unavailable",
+		.value = &boot_golden_blocked,
+		.sample = sample_golden_blocked,
+	},
 	{
 		.offset = 0x2bU,
 		.type = KFSW_PARAM_U8,

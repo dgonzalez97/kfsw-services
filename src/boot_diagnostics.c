@@ -7,6 +7,9 @@
 #include <zephyr/sys/crc.h>
 
 #include <kfsw/services/boot.h>
+#if CONFIG_KFSW_GOLDEN_IMAGE && CONFIG_KFSW_BOOT_STORE
+#include <kfsw/services/boot_budget.h>
+#endif
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_BOOT
 #include <kfsw/services/log.h>
 #if CONFIG_KFSW_STORAGE
@@ -286,6 +289,12 @@ int kfsw_boot_confirm_image(void)
 		kfsw_log_error("Image confirmation failed: %d", result);
 		return result;
 	}
+#if CONFIG_KFSW_GOLDEN_IMAGE && CONFIG_KFSW_BOOT_STORE
+	result = kfsw_boot_budget_golden_acknowledge();
+	if (result != 0) {
+		kfsw_log_error("Confirmed Golden but guard acknowledgement failed: %d", result);
+	}
+#endif
 	/* Re-read confirmation. The snapshot is bookkeeping and is retried at the
 	   next startup, so its failure is reported and not returned: the image is
 	   confirmed either way, and an image with no storage behind it, such as a

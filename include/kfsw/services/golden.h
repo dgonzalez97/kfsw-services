@@ -41,11 +41,15 @@ bool kfsw_golden_present(void);
  *
  * The caller restarts the node. Refused with -EBUSY while the bootloader still
  * needs the secondary slot to revert, because that revert is the cheaper
- * recovery and it comes first. If cleanup fails, a later explicit install retries
- * only the exact acquired transfer before beginning another copy.
+ * recovery and it comes first. A durable guard is claimed before the first
+ * installation erase. Failed destructive attempts stay blocked until Golden
+ * executes and confirms successfully. Later requests do not retry cleanup;
+ * explicit abort of the exact owned FWU session remains possible.
  *
  * @retval 0 on success.
+ * @retval -EALREADY while awaiting successful Golden confirmation; no erases.
  * @retval -ENOENT when the partition holds no image.
+ * @return A store error when the guard cannot be established; no erases.
  * @retval -EBADMSG when the image does not match its own SHA-256 TLV; the
  *         secondary slot is left untouched.
  * @retval -ENODEV when this build has no golden partition.

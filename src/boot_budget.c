@@ -4,6 +4,7 @@
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/reboot.h>
+#include <zephyr/sys/atomic.h>
 
 #include <kfsw/platform/boot_store.h>
 #include <kfsw/services/boot.h>
@@ -26,6 +27,94 @@ static uint8_t attempts_max = UINT8_MAX;
 static bool attempts_spent;
 /* Parameter writes and FWU installation share the same durable record. */
 K_MUTEX_DEFINE(budget_lock);
+
+static atomic_t golden_blocked = ATOMIC_INIT(UINT8_MAX);
+static int golden_error = -ENODATA;
+
+static int load_golden(void)
+{
+	bool pending = false;
+	int result = kfsw_boot_store_open();
+
+	if (result == 0) {
+		result = kfsw_boot_store_read_golden_pending(&pending);
+		if (result == -ENOENT) {
+			result = 0;
+		}
+	}
+	golden_error = result;
+	atomic_set(&golden_blocked, result == 0 ? (pending ? 1 : 0) : UINT8_MAX);
+	return result;
+}
+
+static int golden_check_locked(void)
+{
+	(void)load_golden();
+	if (golden_error != 0) {
+		return golden_error;
+	}
+	return atomic_get(&golden_blocked) == 1 ? -EALREADY : 0;
+}
+
+int kfsw_boot_budget_golden_check(void)
+{
+	int result;
+
+	k_mutex_lock(&budget_lock, K_FOREVER);
+	result = golden_check_locked();
+	k_mutex_unlock(&budget_lock);
+	return result;
+}
+
+int kfsw_boot_budget_golden_claim(void)
+{
+	int result;
+
+	k_mutex_lock(&budget_lock, K_FOREVER);
+	result = golden_check_locked();
+	if (result == 0) {
+		result = kfsw_boot_store_write_golden_pending(true);
+		golden_error = result;
+		atomic_set(&golden_blocked, result == 0 ? 1 : UINT8_MAX);
+	}
+	k_mutex_unlock(&budget_lock);
+	return result;
+}
+
+int kfsw_boot_budget_golden_acknowledge(void)
+{
+	int result;
+
+	k_mutex_lock(&budget_lock, K_FOREVER);
+	result = kfsw_boot_store_open();
+	if (result == 0) {
+		result = kfsw_boot_store_write_golden_pending(false);
+	}
+	golden_error = result;
+	atomic_set(&golden_blocked, result == 0 ? 0 : UINT8_MAX);
+	k_mutex_unlock(&budget_lock);
+	return result;
+}
+
+uint8_t kfsw_boot_budget_golden_blocked(void)
+{
+	return (uint8_t)atomic_get(&golden_blocked);
+}
+
+static int early_golden_guard(void)
+{
+	int result;
+
+	k_mutex_lock(&budget_lock, K_FOREVER);
+	result = load_golden();
+	k_mutex_unlock(&budget_lock);
+	if (result != 0) {
+		kfsw_log_warning("Golden guard unavailable: %d; installation refused", result);
+	}
+	return 0;
+}
+
+SYS_INIT(early_golden_guard, POST_KERNEL, 51);
 
 static bool valid_max(uint8_t maximum)
 {

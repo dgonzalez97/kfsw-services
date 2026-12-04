@@ -27,6 +27,15 @@ bool kfsw_boot_budget_spent(void);
 /** Whether the reset mask and CRC-validated retained note justify an exemption. */
 bool kfsw_boot_budget_commanded(uint32_t cause, bool valid_commanded_note);
 
+/** Check installation eligibility: 0, -EALREADY if pending, or a store error. */
+int kfsw_boot_budget_golden_check(void);
+/** Atomically check and durably claim eligibility before installation erases. */
+int kfsw_boot_budget_golden_claim(void);
+/** Clear pending only after successful confirmation by the running Golden. */
+int kfsw_boot_budget_golden_acknowledge(void);
+/** Cached guard: 0 eligible, 1 pending, 255 unavailable; no I/O or waiting. */
+uint8_t kfsw_boot_budget_golden_blocked(void);
+
 /** @} */
 
 #endif

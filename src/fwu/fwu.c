@@ -580,6 +580,15 @@ static int fwu_session_begin_locked(const struct kfsw_fwu_owner *owner,
 	if (generation == UINT32_MAX) {
 		return -EOVERFLOW;
 	}
+#if CONFIG_KFSW_BOOT_STORE
+	if (owner->kind == KFSW_FWU_OWNER_LOCAL && owner->peer == 1U) {
+		int result = kfsw_boot_budget_golden_claim();
+
+		if (result != 0) {
+			return result;
+		}
+	}
+#endif
 	generation++;
 #if CONFIG_KFSW_FWU_LITE
 	last_size = 0U;

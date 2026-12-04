@@ -527,7 +527,7 @@ config KFSW_FWU_RECOVERY
 
 config KFSW_GOLDEN
 	bool "Install the recovery image when an image will not stay up"
-	depends on KFSW_FWU_MCUBOOT
+	depends on KFSW_FWU_MCUBOOT && KFSW_BOOT_STORE
 	help
 	  Install the recovery image when the early flash boot budget is zero.
 	  A pending MCUboot revert takes priority over installing Golden.
