@@ -13,6 +13,7 @@
 #include <zephyr/shell/shell.h>
 #endif
 
+#include <kfsw/services/ids.h>
 #include <kfsw/services/log.h>
 #if CONFIG_KFSW_LOG_HISTORY
 #include "log_history_internal.h"
@@ -28,6 +29,8 @@
 #endif
 
 #define KFSW_LOG_MESSAGE_SIZE 192U
+
+BUILD_ASSERT(KFSW_LOG_MODULE_COUNT <= KFSW_LOG_MODULES_MAX, "a log module is outside its band");
 
 static atomic_t kfsw_log_level = ATOMIC_INIT(CONFIG_KFSW_LOG_MIN_LEVEL);
 

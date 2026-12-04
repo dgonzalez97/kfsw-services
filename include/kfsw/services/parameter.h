@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <kfsw/services/ids.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -109,21 +111,6 @@ struct kfsw_param_value {
 
 /** Longest parameter name, excluding the terminator. Longer names are refused. */
 #define KFSW_PARAM_NAME_MAX 32U
-
-/**
- * Table ID bands. A parameter is addressed by table and offset, and the band
- * shows whether a table is core, service or module. Zero is reserved.
- */
-#define KFSW_PARAM_TABLE_INVALID 0U
-/** First and last table of the application, platform and comms layers. */
-#define KFSW_PARAM_TABLE_CORE_FIRST 1U
-#define KFSW_PARAM_TABLE_CORE_LAST 24U
-/** First and last service table. */
-#define KFSW_PARAM_TABLE_SERVICE_FIRST 25U
-#define KFSW_PARAM_TABLE_SERVICE_LAST 49U
-/** First and last module table. */
-#define KFSW_PARAM_TABLE_MODULE_FIRST 50U
-#define KFSW_PARAM_TABLE_MODULE_LAST 99U
 
 /** Largest offset addressable within one table. */
 #define KFSW_PARAM_OFFSET_MAX 255U

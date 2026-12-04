@@ -19,5 +19,12 @@ bool kfsw_golden_present(void);
  */
 int kfsw_golden_enter(void);
 
+/**
+ * Stable wire ID of golden_enter (formerly golden_install, same number), which
+ * calls kfsw_golden_enter(). The composition registers the command, because it
+ * checks the reboot PIN. Services command band (B062).
+ */
+#define KFSW_COMMAND_ID_GOLDEN_ENTER 24U
+
 /** @} */
 #endif
