@@ -510,6 +510,17 @@ static void serve_values(csp_packet_t *packet)
 		csp_buffer_free(packet);
 	}
 	kfsw_param_table_unlock();
+#if CONFIG_KFSW_PARAM_PERSISTENCE
+	/* A remote write of a persistent value is saved like a local one: after the
+	   table lock is released, and only when autosave is on. */
+	if (kfsw_param_take_persistent_accepted() && kfsw_param_autosave_enabled()) {
+		int result = kfsw_param_persist_save();
+
+		if (result != 0) {
+			kfsw_log_warning("PARAM: remote write not saved: %d", result);
+		}
+	}
+#endif
 }
 
 static void param_server_callback(csp_packet_t *packet)

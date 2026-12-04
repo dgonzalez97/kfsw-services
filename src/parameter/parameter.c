@@ -487,6 +487,9 @@ static void notify_changed(const struct kfsw_param_entry *entry,
 	}
 }
 
+/* Set under the table lock by a remote acceptance, taken after the lock is released. */
+static atomic_t persistent_accepted;
+
 void kfsw_param_value_accepted(uint16_t id)
 {
 	const struct kfsw_param_entry *entry = kfsw_param_find_id(id);
@@ -494,7 +497,15 @@ void kfsw_param_value_accepted(uint16_t id)
 
 	if (entry != NULL && kfsw_param_read_stored_entry(entry, &value) == 0) {
 		notify_changed(entry, &value);
+		if ((entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) {
+			atomic_set(&persistent_accepted, 1);
+		}
 	}
+}
+
+bool kfsw_param_take_persistent_accepted(void)
+{
+	return atomic_set(&persistent_accepted, 0) != 0;
 }
 
 static struct kfsw_param_table_info *find_table(uint8_t id)
