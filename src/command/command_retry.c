@@ -27,7 +27,8 @@ static bool matches(const struct kfsw_command_ticket *entry,
 {
 	return (entry->command == request->command_id) && (entry->request == request->request_id) &&
 	       (entry->size == request->payload_size) && (entry->count == request->arg_count) &&
-	       (memcmp(entry->payload, request->payload, entry->size) == 0);
+	       ((entry->size == 0U) ||
+		(memcmp(entry->payload, request->payload, entry->size) == 0));
 }
 
 void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache,
@@ -119,7 +120,9 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache,
 		entry->request = request->request_id;
 		entry->size = request->payload_size;
 		entry->count = request->arg_count;
-		memcpy(entry->payload, request->payload, entry->size);
+		if (entry->size != 0U) {
+			memcpy(entry->payload, request->payload, entry->size);
+		}
 		*ticket = entry->ticket;
 		result->status = KFSW_COMMAND_OK;
 		return;
