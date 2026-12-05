@@ -203,6 +203,26 @@ if(CONFIG_KFSW_GOLDEN)
     list(APPEND kfsw_services_sources src/golden/golden.c)
 endif()
 
+if(CONFIG_KFSW_GOLDEN_UPDATE)
+    # Match the app signing key supplied by sysbuild. Only public bytes enter C.
+    set(golden_key "${CONFIG_MCUBOOT_SIGNATURE_KEY_FILE}")
+    if(CONFIG_ZTEST AND CONFIG_ARCH_POSIX)
+        set(golden_key "${ZEPHYR_MCUBOOT_MODULE_DIR}/root-ec-p256.pem")
+    endif()
+    if(NOT EXISTS "${golden_key}")
+        message(FATAL_ERROR "Golden update requires the MCUboot signing key")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${golden_key}")
+    execute_process(COMMAND ${PYTHON_EXECUTABLE}
+        "${CMAKE_CURRENT_LIST_DIR}/tools/golden-key.py" "${golden_key}"
+        "${CMAKE_CURRENT_BINARY_DIR}/golden_key.h"
+        RESULT_VARIABLE golden_key_result)
+    if(NOT golden_key_result EQUAL 0)
+        message(FATAL_ERROR "Cannot export Golden verification key")
+    endif()
+    list(APPEND kfsw_services_sources src/fwu/golden_update.c)
+endif()
+
 if(CONFIG_KFSW_FWU)
     list(APPEND kfsw_services_sources src/fwu/fwu.c)
     if(CONFIG_KFSW_FWU_FILES)
@@ -314,11 +334,13 @@ add_library(kfsw_services STATIC ${kfsw_services_sources})
 
 add_library(kfsw::services ALIAS kfsw_services)
 
-if(CONFIG_KFSW_GOLDEN OR CONFIG_KFSW_FWU_FILES OR (CONFIG_BOOTLOADER_MCUBOOT AND CONFIG_MCUBOOT_IMG_MANAGER))
+if(CONFIG_KFSW_GOLDEN OR CONFIG_KFSW_GOLDEN_UPDATE OR CONFIG_KFSW_FWU_FILES OR (CONFIG_BOOTLOADER_MCUBOOT AND CONFIG_MCUBOOT_IMG_MANAGER))
     target_link_libraries(kfsw_services PRIVATE MCUBOOT_BOOTUTIL)
 endif()
 
 target_include_directories(kfsw_services
+    PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/include
 )

@@ -27,6 +27,11 @@
 BUILD_ASSERT(WIRE_BUFFER_SIZE + 5U + CSP_HMAC_LENGTH + 4U + 4U <= CSP_BUFFER_SIZE,
 	     "One block message must fit a CSP buffer; reduce KFSW_FWU_LITE_BLOCK_SIZE");
 
+#if CONFIG_KFSW_GOLDEN_UPDATE
+BUILD_ASSERT(CONFIG_KFSW_FWU_LITE_STACK_SIZE >= 6144,
+	     "Golden signature verification needs a 6144-byte server stack");
+#endif
+
 static K_THREAD_STACK_DEFINE(server_stack, CONFIG_KFSW_FWU_LITE_STACK_SIZE);
 static struct k_thread server_thread;
 static bool server_running;

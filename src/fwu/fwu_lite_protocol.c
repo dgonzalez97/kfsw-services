@@ -10,7 +10,7 @@ static int message_shape(const struct kfsw_fwu_lite_message *m)
 		return -EMSGSIZE;
 	}
 	if ((m->version != KFSW_FWU_LITE_VERSION) || (m->direction > KFSW_FWU_LITE_REPLY) ||
-	    (m->opcode < KFSW_FWU_LITE_OP_BEGIN) || (m->opcode > KFSW_FWU_LITE_OP_ABORT) ||
+	    (m->opcode < KFSW_FWU_LITE_OP_BEGIN) || (m->opcode > KFSW_FWU_LITE_OP_GOLDEN) ||
 	    (m->request_id == 0U) || ((m->data_size != 0U) && (m->data == NULL))) {
 		return -EBADMSG;
 	}
@@ -149,7 +149,7 @@ static void pack_receipt(const struct kfsw_fwu_status *s, uint8_t *data)
 int kfsw_fwu_lite_receipt(const struct kfsw_fwu_lite_message *reply, struct kfsw_fwu_status *s)
 {
 	if (reply == NULL || s == NULL || message_shape(reply) != 0 ||
-	    reply->direction != KFSW_FWU_LITE_REPLY || reply->data[0] > KFSW_FWU_VERIFIED ||
+	    reply->direction != KFSW_FWU_LITE_REPLY || reply->data[0] > KFSW_FWU_GOLDEN_READY ||
 	    (reply->data[1] & ~7U) != 0U) {
 		return -EBADMSG;
 	}
@@ -263,6 +263,15 @@ int kfsw_fwu_lite_handle_source(const struct kfsw_command_source *source,
 			}
 		}
 		break;
+#if CONFIG_KFSW_GOLDEN_UPDATE
+	case KFSW_FWU_LITE_OP_GOLDEN:
+		/* -ESTALE and -ENOENT are refused before Golden is erased, so they are
+		 * definite (STALE / NOT_FOUND), not outcome-unknown: the client may retry
+		 * with a fresh handle. A lost reply during the erase window remains the
+		 * unknown case on the client side. */
+		result = kfsw_fwu_session_golden(&handle, source, &snapshot);
+		break;
+#endif
 	case KFSW_FWU_LITE_OP_ABORT:
 		result = kfsw_fwu_session_abort(&handle, &snapshot);
 		break;

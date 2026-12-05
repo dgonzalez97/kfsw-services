@@ -95,6 +95,21 @@ static void apply_lite_retries(const union kfsw_param_scalar *value)
 }
 #endif
 
+#if CONFIG_KFSW_GOLDEN_UPDATE
+static struct kfsw_golden_update_status golden;
+#define GOLDEN_SAMPLE(field, type)                                                                 \
+	static void sample_golden_##field(void *value)                                             \
+	{                                                                                          \
+		kfsw_golden_update_get_status(&golden);                                            \
+		*(type *)value = golden.field;                                                     \
+	}
+GOLDEN_SAMPLE(attempts, uint32_t)
+GOLDEN_SAMPLE(completed, uint32_t)
+GOLDEN_SAMPLE(failed, uint32_t)
+GOLDEN_SAMPLE(result, int32_t)
+GOLDEN_SAMPLE(state, uint8_t)
+#endif
+
 static const struct kfsw_param_definition fwu_param_definitions[] = {
 	{
 		.offset = 0x00U,
@@ -224,6 +239,53 @@ static const struct kfsw_param_definition fwu_param_definitions[] = {
 		.description = "Image bytes per block; fixed at build time",
 		.value = &fwu_lite_block_size,
 		.default_value = {.u16 = CONFIG_KFSW_FWU_LITE_BLOCK_SIZE},
+	},
+#endif
+#if CONFIG_KFSW_GOLDEN_UPDATE
+	{
+		.offset = 0x28U,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_attempts",
+		.description = "Golden replacement requests since boot",
+		.value = &golden.attempts,
+		.sample = sample_golden_attempts,
+	},
+	{
+		.offset = 0x2cU,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_completed",
+		.description = "Golden replacements completed since boot",
+		.value = &golden.completed,
+		.sample = sample_golden_completed,
+	},
+	{
+		.offset = 0x30U,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_failed",
+		.description = "Golden replacements failed or refused since boot",
+		.value = &golden.failed,
+		.sample = sample_golden_failed,
+	},
+	{
+		.offset = 0x34U,
+		.type = KFSW_PARAM_I32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_result",
+		.description = "Last Golden replacement result; negative errno",
+		.value = &golden.result,
+		.sample = sample_golden_result,
+	},
+	{
+		.offset = 0x38U,
+		.type = KFSW_PARAM_U8,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_state",
+		.description = "Golden: 0 idle, 1 accepted, 2 completed, 3 failed",
+		.value = &golden.state,
+		.sample = sample_golden_state,
 	},
 #endif
 };

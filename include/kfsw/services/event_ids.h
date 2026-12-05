@@ -55,4 +55,10 @@ enum kfsw_table_event {
 	KFSW_EVENT_TABLE_REVERTED = 3,
 };
 
+/** FWU evidence. Payload: state u8 (1 accepted, 2 completed, 3 failed),
+ * signed result big-endian i32, attempts big-endian u32. */
+enum kfsw_fwu_event {
+	KFSW_EVENT_FWU_GOLDEN = 1,
+};
+
 #endif

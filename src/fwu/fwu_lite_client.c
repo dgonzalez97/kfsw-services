@@ -96,7 +96,8 @@ static bool correlated(const struct kfsw_fwu_lite_message *request,
 	    status->aborted != (request->opcode == KFSW_FWU_LITE_OP_ABORT)) {
 		return false;
 	}
-	if (((status->state == KFSW_FWU_VERIFIED || status->state == KFSW_FWU_READY) &&
+	if (((status->state == KFSW_FWU_VERIFIED || status->state == KFSW_FWU_READY ||
+	      status->state == KFSW_FWU_GOLDEN_READY) &&
 	     (status->received != status->image.size || status->committed != status->image.size ||
 	      status->actual_crc32 != status->image.crc32)) ||
 	    (status->swap_scheduled && status->state != KFSW_FWU_READY) ||
@@ -118,6 +119,9 @@ static bool correlated(const struct kfsw_fwu_lite_message *request,
 		return false;
 	}
 	if (request->opcode == KFSW_FWU_LITE_OP_START_FLASHING && status->state != KFSW_FWU_READY) {
+		return false;
+	}
+	if (request->opcode == KFSW_FWU_LITE_OP_GOLDEN && status->state != KFSW_FWU_GOLDEN_READY) {
 		return false;
 	}
 	return true;
@@ -205,7 +209,8 @@ static int retry(csp_conn_t *connection, const struct kfsw_fwu_lite_message *req
 {
 	for (unsigned int attempt = 0U;; attempt++) {
 		int result = exchange(connection, request, status, image, accepted, crc);
-		if (request->opcode == KFSW_FWU_LITE_OP_START_FLASHING &&
+		if ((request->opcode == KFSW_FWU_LITE_OP_START_FLASHING ||
+		     request->opcode == KFSW_FWU_LITE_OP_GOLDEN) &&
 		    (result == -ETIMEDOUT || result == -EPROTONOSUPPORT ||
 		     result == -EINPROGRESS)) {
 			kfsw_log_warning(
@@ -269,6 +274,12 @@ int kfsw_fwu_lite_remote_activate(uint16_t node, const struct kfsw_fwu_handle *h
 				  struct kfsw_fwu_status *status)
 {
 	return control(node, KFSW_FWU_LITE_OP_START_FLASHING, handle, status);
+}
+
+int kfsw_fwu_lite_remote_golden(uint16_t node, const struct kfsw_fwu_handle *handle,
+				struct kfsw_fwu_status *status)
+{
+	return control(node, KFSW_FWU_LITE_OP_GOLDEN, handle, status);
 }
 
 int kfsw_fwu_lite_remote_abort(uint16_t node, const struct kfsw_fwu_handle *handle,

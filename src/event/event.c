@@ -65,6 +65,7 @@ static bool source_is_known(enum kfsw_event_source source)
 	case KFSW_EVENT_SOURCE_RESMON:
 	case KFSW_EVENT_SOURCE_TABLE:
 	case KFSW_EVENT_SOURCE_SCRUB:
+	case KFSW_EVENT_SOURCE_FWU:
 	case KFSW_EVENT_SOURCE_LIMITS:
 		return true;
 	default:
@@ -244,6 +245,8 @@ const char *kfsw_event_source_name(enum kfsw_event_source source)
 		return "table";
 	case KFSW_EVENT_SOURCE_SCRUB:
 		return "scrub";
+	case KFSW_EVENT_SOURCE_FWU:
+		return "fwu";
 	case KFSW_EVENT_SOURCE_LIMITS:
 		return "limits";
 	default:

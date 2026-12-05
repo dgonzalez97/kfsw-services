@@ -617,6 +617,27 @@ config KFSW_GOLDEN
 	  Set the early flash boot budget to zero. MCUboot validates and runs
 	  Golden in place, after completing swaps and reverts.
 
+config KFSW_GOLDEN_UPDATE
+	bool "Allow ground replacement of Golden in orbit"
+	depends on KFSW_FWU_LITE && !KFSW_GOLDEN_IMAGE && !KFSW_FWU_RECOVERY
+	depends on (BOOTLOADER_MCUBOOT && MCUBOOT_IMG_MANAGER) || (ZTEST && ARCH_POSIX)
+	default n
+	select KFSW_EVENT
+	select MCUBOOT_BOOTUTIL_LIB
+	select PSA_WANT_ALG_ECDSA
+	select PSA_WANT_ECC_SECP_R1_256
+	select PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY
+	help
+	  Stage through FWU lite, then explicitly replace Golden from confirmed
+	  flight only, with no pending swap and B041 activation authority.
+	  Validate the P-256 signature with this image's MCUboot signing public
+	  key and Golden bounds/vector before erasing. This is non-atomic:
+	  a power cut can leave Golden invalid; MCUboot retains valid flight.
+	  No downgrade guard is required (owner decision B019/B020, 2026-12-05).
+	  PROVISIONAL: support the NUCLEO swap layout and ECDSA P-256 only;
+	  use a 6144-byte upload server stack by default when enabled.
+	  Not available in Golden itself. Disabled builds contain no writer.
+
 config KFSW_GOLDEN_IMAGE
 	bool "This is the Golden recovery image"
 	help
@@ -879,6 +900,7 @@ config KFSW_FWU_LITE_HOST_FILES
 config KFSW_FWU_LITE_STACK_SIZE
 	int "Upload server stack size in bytes"
 	depends on KFSW_FWU_LITE_CSP
+	default 6144 if KFSW_GOLDEN_UPDATE
 	default 2048
 	range 1024 8192
 

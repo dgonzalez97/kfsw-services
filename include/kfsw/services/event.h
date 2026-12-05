@@ -38,6 +38,7 @@ enum kfsw_event_source {
 	KFSW_EVENT_SOURCE_TABLE = 8,
 	KFSW_EVENT_SOURCE_SCRUB = 9,
 	KFSW_EVENT_SOURCE_LIMITS = 10,
+	KFSW_EVENT_SOURCE_FWU = 11,
 };
 
 /** Event severity. */

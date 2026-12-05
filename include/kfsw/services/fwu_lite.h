@@ -38,6 +38,8 @@ enum kfsw_fwu_lite_opcode {
 	KFSW_FWU_LITE_OP_VERIFY = 4,
 	KFSW_FWU_LITE_OP_START_FLASHING = 5,
 	KFSW_FWU_LITE_OP_ABORT = 6,
+	/** Explicit Golden replacement; receiver requires KFSW_GOLDEN_UPDATE. */
+	KFSW_FWU_LITE_OP_GOLDEN = 7,
 };
 
 /** Stable wire errors, independent of errno. */
@@ -96,6 +98,10 @@ bool kfsw_fwu_lite_same_image(const struct kfsw_fwu_image *a, const struct kfsw_
 int kfsw_fwu_lite_handle_source(const struct kfsw_command_source *source,
 				const struct kfsw_fwu_lite_message *request,
 				struct kfsw_fwu_lite_message *reply, uint8_t *receipt_data);
+
+/** Request replacement of Golden from the owned verified stage. */
+int kfsw_fwu_lite_remote_golden(uint16_t node, const struct kfsw_fwu_handle *handle,
+				struct kfsw_fwu_status *status);
 
 /** Address-only compatibility entry point. Activation is denied without ingress. */
 int kfsw_fwu_lite_handle_peer(uint16_t peer, const struct kfsw_fwu_lite_message *request,

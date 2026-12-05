@@ -47,7 +47,23 @@ enum kfsw_fwu_state {
 	KFSW_FWU_FAILED = 3,
 	/** Checked and flushed to flash; no upgrade requested yet. */
 	KFSW_FWU_VERIFIED = 4,
+	/** Golden replacement completed; no flight swap may be scheduled. */
+	KFSW_FWU_GOLDEN_READY = 5,
 };
+
+#if CONFIG_KFSW_GOLDEN_UPDATE
+#include <kfsw/services/authority.h>
+/** Since-boot Golden evidence. Attempts include refusals; counters wrap. */
+struct kfsw_golden_update_status {
+	uint32_t attempts;
+	uint32_t completed;
+	uint32_t failed;
+	int32_t result;
+	/** 0 idle, 1 accepted/writing, 2 completed, 3 failed/refused. */
+	uint8_t state;
+};
+void kfsw_golden_update_get_status(struct kfsw_golden_update_status *status);
+#endif
 
 /** Whole-artifact SHA-256 length in bytes. */
 #define KFSW_FWU_SHA256_SIZE 32U
@@ -127,6 +143,17 @@ struct kfsw_fwu_status {
 	/** True when a target partition was bound at build time. */
 	bool target_bound;
 };
+
+#if CONFIG_KFSW_GOLDEN_UPDATE
+/** Replace Golden from this verified session under the FWU lock. Enforces
+ * transport provenance, ownership, confirmed flight, no pending swap, full
+ * signature and linked-body checks before erase. Repeated success is idempotent.
+ * Accepted/completed/failed events and counters are independent of flight FWU.
+ */
+int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
+			    const struct kfsw_command_source *source,
+			    struct kfsw_fwu_status *status);
+#endif
 
 /**
  * @brief Acquire or resume the canonical writer, returning an atomic snapshot.

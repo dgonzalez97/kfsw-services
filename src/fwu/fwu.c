@@ -12,7 +12,7 @@
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/util.h>
 
-#if CONFIG_KFSW_FWU_MCUBOOT
+#if CONFIG_KFSW_FWU_MCUBOOT || CONFIG_KFSW_GOLDEN_UPDATE
 #include <zephyr/dfu/mcuboot.h>
 #endif
 
@@ -21,6 +21,11 @@
 #include <kfsw/services/boot_budget.h>
 #endif
 #include "fwu_internal.h"
+#if CONFIG_KFSW_GOLDEN_UPDATE
+#include <kfsw/services/event.h>
+#include <kfsw/services/event_ids.h>
+#include <zephyr/sys/byteorder.h>
+#endif
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_FWU
 #include <kfsw/services/log.h>
 
@@ -671,6 +676,90 @@ int kfsw_fwu_session_verify(const struct kfsw_fwu_handle *handle, struct kfsw_fw
 	return fwu_snapshot_unlock(result, status);
 }
 
+#if CONFIG_KFSW_GOLDEN_UPDATE
+static struct kfsw_golden_update_status golden_status;
+
+void kfsw_golden_update_get_status(struct kfsw_golden_update_status *status)
+{
+	k_mutex_lock(&fwu_lock, K_FOREVER);
+	*status = golden_status;
+	k_mutex_unlock(&fwu_lock);
+}
+
+static void golden_report(uint8_t state, int result)
+{
+	golden_status.state = state;
+	golden_status.result = result;
+	kfsw_log_info("Golden update state %u result %d attempt %u", state, result,
+		      golden_status.attempts);
+#if CONFIG_KFSW_EVENT
+	uint8_t payload[9];
+	payload[0] = state;
+	sys_put_be32((uint32_t)result, payload + 1);
+	sys_put_be32(golden_status.attempts, payload + 5);
+	kfsw_event_emit(KFSW_EVENT_SOURCE_FWU, KFSW_EVENT_FWU_GOLDEN,
+			state == 3U ? KFSW_EVENT_ERROR : KFSW_EVENT_INFO, payload, sizeof(payload));
+#endif
+}
+
+int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
+			    const struct kfsw_command_source *source,
+			    struct kfsw_fwu_status *status)
+{
+	const struct flash_area *stage = NULL;
+	int result;
+	if (handle == NULL || status == NULL) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&fwu_lock, K_FOREVER);
+	/* Recheck authority even on an idempotent success reply. */
+	result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, source);
+	if (result == 0) {
+		result = fwu_check_handle(handle);
+	}
+	if (result == 0 && fwu_state.state == KFSW_FWU_GOLDEN_READY) {
+		return fwu_snapshot_unlock(0, status);
+	}
+	golden_status.attempts++;
+	if (result == 0 && (IS_ENABLED(CONFIG_KFSW_GOLDEN_IMAGE) || !boot_is_img_confirmed() ||
+			    mcuboot_swap_type() != BOOT_SWAP_TYPE_NONE)) {
+		result = -EBUSY;
+	}
+	if (result == 0 && (fwu_state.state != KFSW_FWU_VERIFIED || secondary_readers != 0U)) {
+		result = -EBUSY;
+	}
+	if (result == 0) {
+		result = flash_area_open(KFSW_FWU_PARTITION_ID, &stage);
+	}
+	if (result == 0) {
+		result = kfsw_golden_validate(stage, kfsw_fwu_slot_write_offset(),
+					      fwu_state.total_size);
+	}
+	if (result == 0) {
+		golden_report(1U, 0);
+		result =
+			kfsw_golden_copy(stage, kfsw_fwu_slot_write_offset(), fwu_state.total_size);
+		if (result == 0) {
+			fwu_state.state = KFSW_FWU_GOLDEN_READY;
+		} else {
+			/* A copy failure needs an explicit abort and new staged transfer. */
+			fwu_state.state = KFSW_FWU_FAILED;
+		}
+	}
+	if (stage != NULL) {
+		flash_area_close(stage);
+	}
+	if (result == 0) {
+		golden_status.completed++;
+		golden_report(2U, 0);
+	} else {
+		golden_status.failed++;
+		golden_report(3U, result);
+	}
+	return fwu_snapshot_unlock(result, status);
+}
+#endif
+
 int kfsw_fwu_session_activate(const struct kfsw_fwu_handle *handle, struct kfsw_fwu_status *status)
 {
 	int result;
@@ -842,6 +931,8 @@ const char *kfsw_fwu_state_name(enum kfsw_fwu_state state)
 		return "failed";
 	case KFSW_FWU_VERIFIED:
 		return "verified";
+	case KFSW_FWU_GOLDEN_READY:
+		return "golden-completed";
 	default:
 		return "unknown";
 	}
