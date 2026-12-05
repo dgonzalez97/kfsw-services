@@ -39,6 +39,8 @@ enum kfsw_event_source {
 	KFSW_EVENT_SOURCE_SCRUB = 9,
 	KFSW_EVENT_SOURCE_LIMITS = 10,
 	KFSW_EVENT_SOURCE_FWU = 11,
+	/** Health supervision. Health faults used KFSW_EVENT_SOURCE_APP before ICD 2. */
+	KFSW_EVENT_SOURCE_HEALTH = 12,
 };
 
 /** Event severity. */

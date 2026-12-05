@@ -9,6 +9,7 @@
 
 #include <kfsw/services/event.h>
 #include <kfsw/services/event_ids.h>
+#include <kfsw/services/health.h>
 #if CONFIG_KFSW_JOURNAL
 #include <kfsw/services/journal.h>
 #endif
@@ -27,6 +28,7 @@ enum kfsw_event_retention kfsw_event_retention(uint16_t source, uint16_t id)
 	    (source == KFSW_EVENT_SOURCE_RESMON && id == KFSW_EVENT_RESMON_LOW_STACK) ||
 	    (source == KFSW_EVENT_SOURCE_SCRUB && id == KFSW_EVENT_SCRUB_MISMATCH) ||
 	    (source == KFSW_EVENT_SOURCE_LIMITS && id == KFSW_EVENT_LIMITS_FIRED) ||
+	    (source == KFSW_EVENT_SOURCE_HEALTH && id == KFSW_EVENT_HEALTH_FAULT) ||
 	    (source == KFSW_EVENT_SOURCE_TABLE &&
 	     (id == KFSW_EVENT_TABLE_REJECTED || id == KFSW_EVENT_TABLE_REVERTED))) {
 		return KFSW_EVENT_FAULT;
@@ -67,6 +69,7 @@ static bool source_is_known(enum kfsw_event_source source)
 	case KFSW_EVENT_SOURCE_SCRUB:
 	case KFSW_EVENT_SOURCE_FWU:
 	case KFSW_EVENT_SOURCE_LIMITS:
+	case KFSW_EVENT_SOURCE_HEALTH:
 		return true;
 	default:
 		return false;
@@ -249,6 +252,8 @@ const char *kfsw_event_source_name(enum kfsw_event_source source)
 		return "fwu";
 	case KFSW_EVENT_SOURCE_LIMITS:
 		return "limits";
+	case KFSW_EVENT_SOURCE_HEALTH:
+		return "health";
 	default:
 		return "unknown";
 	}

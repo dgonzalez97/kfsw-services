@@ -268,7 +268,7 @@ static void publish_failure(const char *stage, uint8_t failure, uint32_t elapsed
 	ARG_UNUSED(now);
 #endif
 #if CONFIG_KFSW_EVENT
-	kfsw_event_emit(KFSW_EVENT_SOURCE_APP, KFSW_EVENT_HEALTH_FAULT, KFSW_EVENT_CRITICAL,
+	kfsw_event_emit(KFSW_EVENT_SOURCE_HEALTH, KFSW_EVENT_HEALTH_FAULT, KFSW_EVENT_CRITICAL,
 			(const uint8_t *)stage, (uint8_t)strlen(stage));
 #endif
 }
@@ -411,8 +411,9 @@ static int evaluate_once(void)
 		kfsw_lastwords_write(KFSW_LASTWORDS_STARVED, elapsed, (uint32_t)now, 0U);
 #endif
 #if CONFIG_KFSW_EVENT
-		kfsw_event_emit(KFSW_EVENT_SOURCE_APP, KFSW_EVENT_HEALTH_FAULT, KFSW_EVENT_CRITICAL,
-				(const uint8_t *)faulted_by, (uint8_t)strlen(faulted_by));
+		kfsw_event_emit(KFSW_EVENT_SOURCE_HEALTH, KFSW_EVENT_HEALTH_FAULT,
+				KFSW_EVENT_CRITICAL, (const uint8_t *)faulted_by,
+				(uint8_t)strlen(faulted_by));
 #endif
 	}
 
