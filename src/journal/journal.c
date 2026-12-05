@@ -32,7 +32,9 @@ static void increment(atomic_t *value)
 {
 	atomic_val_t old = atomic_get(value);
 	while ((uint32_t)old != UINT32_MAX) {
-		if (atomic_cas(value, old, (atomic_val_t)((uint32_t)old + 1U))) {
+		uint32_t next = (uint32_t)old + 1U;
+
+		if (atomic_cas(value, old, (atomic_val_t)next)) {
 			return;
 		}
 		old = atomic_get(value);

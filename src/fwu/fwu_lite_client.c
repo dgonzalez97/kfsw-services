@@ -28,6 +28,7 @@ static int next_request(struct kfsw_fwu_lite_message *request, uint8_t opcode,
 			const struct kfsw_fwu_handle *handle)
 {
 	atomic_val_t previous;
+	uint32_t next;
 
 	/* Saturate rather than reusing a request identity during this boot. */
 	do {
@@ -35,7 +36,8 @@ static int next_request(struct kfsw_fwu_lite_message *request, uint8_t opcode,
 		if ((uint32_t)previous == UINT32_MAX) {
 			return -EOVERFLOW;
 		}
-	} while (!atomic_cas(&request_sequence, previous, (atomic_val_t)((uint32_t)previous + 1U)));
+		next = (uint32_t)previous + 1U;
+	} while (!atomic_cas(&request_sequence, previous, (atomic_val_t)next));
 	*request = (struct kfsw_fwu_lite_message){.version = KFSW_FWU_LITE_VERSION,
 						  .direction = KFSW_FWU_LITE_REQUEST,
 						  .opcode = opcode,
