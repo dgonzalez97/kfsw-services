@@ -18,6 +18,7 @@ static uint32_t fwu_actual_crc32;
 static uint32_t fwu_started;
 static uint32_t fwu_completed;
 static uint32_t fwu_failed;
+static uint32_t fwu_budget_refill_failed;
 static uint8_t fwu_state;
 static uint8_t fwu_swap_scheduled;
 static uint8_t fwu_target_bound;
@@ -36,6 +37,7 @@ static void sample_status(void)
 	fwu_started = status.started;
 	fwu_completed = status.completed;
 	fwu_failed = status.failed;
+	fwu_budget_refill_failed = status.budget_refill_failed;
 	fwu_state = status.state;
 	fwu_swap_scheduled = status.swap_scheduled ? 1U : 0U;
 	fwu_target_bound = status.target_bound ? 1U : 0U;
@@ -55,6 +57,7 @@ FWU_SAMPLE(actual_crc32, uint32_t)
 FWU_SAMPLE(started, uint32_t)
 FWU_SAMPLE(completed, uint32_t)
 FWU_SAMPLE(failed, uint32_t)
+FWU_SAMPLE(budget_refill_failed, uint32_t)
 FWU_SAMPLE(state, uint8_t)
 FWU_SAMPLE(swap_scheduled, uint8_t)
 FWU_SAMPLE(target_bound, uint8_t)
@@ -288,6 +291,15 @@ static const struct kfsw_param_definition fwu_param_definitions[] = {
 		.sample = sample_golden_state,
 	},
 #endif
+	{
+		.offset = 0x3cU,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "fwu_budget_refill_failed",
+		.description = "Boot budget refills that failed after install",
+		.value = &fwu_budget_refill_failed,
+		.sample = sample_budget_refill_failed,
+	},
 };
 
 KFSW_PARAM_TABLE_FITS_THE_LINK(fwu_param_definitions);

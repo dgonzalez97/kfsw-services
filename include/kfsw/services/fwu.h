@@ -136,6 +136,10 @@ struct kfsw_fwu_status {
 	uint32_t completed;
 	/** Transfers that failed or were aborted since boot. */
 	uint32_t failed;
+	/** Boot-budget refills that failed after the image was ready. The install
+	 * still counts as completed.
+	 */
+	uint32_t budget_refill_failed;
 	/** One of @ref kfsw_fwu_state. */
 	uint8_t state;
 	/** True once the bootloader confirmed a swap is scheduled. */

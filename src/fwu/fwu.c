@@ -470,6 +470,9 @@ static int fwu_finish_locked(void)
 	result = kfsw_boot_budget_refill();
 	if (result != 0) {
 		/* The installed image remains usable even if the budget store fails. */
+		if (fwu_state.budget_refill_failed < UINT32_MAX) {
+			fwu_state.budget_refill_failed++;
+		}
 		kfsw_log_error("Firmware installed but boot budget refill failed (%d)", result);
 	}
 #endif
