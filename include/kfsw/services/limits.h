@@ -182,8 +182,8 @@ int kfsw_limits_sweep(void);
 /** Change the periodic sweep. Zero stops it. Returns -ERANGE out of bounds. */
 int kfsw_limits_set_interval_ms(uint32_t interval_ms);
 
-/** Read the counters. */
-void kfsw_limits_get_status(struct kfsw_limits_status *status);
+/** Read the counters. Returns 0, or -EINVAL when @p status is NULL. */
+int kfsw_limits_get_status(struct kfsw_limits_status *status);
 
 /** Visit the rules in force. */
 void kfsw_limits_visit_rules(kfsw_limits_visitor_t visitor, void *context);

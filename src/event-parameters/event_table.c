@@ -15,7 +15,7 @@ static uint32_t event_protected_overwritten;
 static void sample_protected_overwritten(void *value)
 {
 	struct kfsw_event_stats stats;
-	kfsw_event_get_stats(&stats);
+	(void)kfsw_event_get_stats(&stats);
 	*(uint32_t *)value = stats.protected_overwritten;
 }
 
@@ -23,7 +23,7 @@ static void sample_stats(void)
 {
 	struct kfsw_event_stats stats;
 
-	kfsw_event_get_stats(&stats);
+	(void)kfsw_event_get_stats(&stats);
 	event_recorded = stats.recorded;
 	event_rejected = stats.rejected;
 	event_overwritten = stats.overwritten;

@@ -181,12 +181,12 @@ int kfsw_event_get(uint16_t age, struct kfsw_event_record *record)
 	return result;
 }
 
-void kfsw_event_get_stats(struct kfsw_event_stats *stats)
+int kfsw_event_get_stats(struct kfsw_event_stats *stats)
 {
 	k_spinlock_key_t key;
 
 	if (stats == NULL) {
-		return;
+		return -EINVAL;
 	}
 	key = k_spin_lock(&ring_lock);
 	stats->recorded = recorded_count;
@@ -196,6 +196,7 @@ void kfsw_event_get_stats(struct kfsw_event_stats *stats)
 	stats->held = held_count;
 	stats->capacity = (uint16_t)ARRAY_SIZE(ring);
 	k_spin_unlock(&ring_lock, key);
+	return 0;
 }
 
 void kfsw_event_clear(void)

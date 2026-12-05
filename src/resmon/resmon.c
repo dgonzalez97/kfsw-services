@@ -210,15 +210,16 @@ int kfsw_resmon_stop(void)
 	return 0;
 }
 
-void kfsw_resmon_get_status(struct kfsw_resmon_status *status)
+int kfsw_resmon_get_status(struct kfsw_resmon_status *status)
 {
 	if (status == NULL) {
-		return;
+		return -EINVAL;
 	}
 
 	k_mutex_lock(&resmon_lock, K_FOREVER);
 	*status = resmon_state;
 	k_mutex_unlock(&resmon_lock);
+	return 0;
 }
 
 int kfsw_resmon_set_alert_percent(uint32_t percent)

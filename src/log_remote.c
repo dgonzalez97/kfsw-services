@@ -220,7 +220,7 @@ static void serve_journal(csp_conn_t *connection, const uint8_t *nonce, uint16_t
 	uint16_t sent = 0U;
 	uint16_t age;
 
-	kfsw_journal_get_stats(&stats);
+	(void)kfsw_journal_get_stats(&stats);
 	/* Oldest first, the order the log uses. */
 	for (age = MIN(count, stats.held); age > 0U; age--) {
 		if (kfsw_journal_get(age - 1U, &record) != 0) {
@@ -301,7 +301,7 @@ int kfsw_log_remote_server_start(void)
 	if (running) {
 		goto done;
 	}
-	kfsw_csp_get_info(&info);
+	(void)kfsw_csp_get_info(&info);
 	if (!info.initialized || !info.router_running) {
 		result = -ENETDOWN;
 		goto done;

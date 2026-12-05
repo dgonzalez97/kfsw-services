@@ -171,7 +171,7 @@ int kfsw_command_server_start(void)
 	if (atomic_get(&server_started) != 0) {
 		return 0;
 	}
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (!csp_info.initialized || !csp_info.router_running) {
 		return -EACCES;
 	}
@@ -286,7 +286,7 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 	    (node >= KFSW_CSP_BROADCAST_ADDRESS)) {
 		return -EINVAL;
 	}
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (node == csp_info.address) {
 		return kfsw_command_invoke(name, args, arg_count, result);
 	}

@@ -722,10 +722,10 @@ int kfsw_hk_get_period(uint8_t report, uint32_t *period_ms)
 	return 0;
 }
 
-void kfsw_hk_get_stats(struct kfsw_hk_stats *out)
+int kfsw_hk_get_stats(struct kfsw_hk_stats *out)
 {
 	if (out == NULL) {
-		return;
+		return -EINVAL;
 	}
 	kfsw_hk_lock();
 	*out = stats;
@@ -736,6 +736,7 @@ void kfsw_hk_get_stats(struct kfsw_hk_stats *out)
 #if CONFIG_KFSW_HK_BEACON
 	kfsw_hk_beacon_stats(&out->beacons_sent, &out->beacons_skipped);
 #endif
+	return 0;
 }
 
 int kfsw_hk_init(void)

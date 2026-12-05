@@ -39,7 +39,7 @@ static void sample_stats(void)
 {
 	struct kfsw_hk_stats stats;
 
-	kfsw_hk_get_stats(&stats);
+	(void)kfsw_hk_get_stats(&stats);
 	hk_reports = stats.reports;
 	hk_collections = stats.collections;
 	hk_failures = stats.failures;

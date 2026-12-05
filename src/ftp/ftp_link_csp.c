@@ -37,7 +37,7 @@ uint16_t kfsw_ftp_link_local_node(void)
 {
 	struct kfsw_csp_info csp_info;
 
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	return csp_info.address;
 }
 
@@ -45,7 +45,7 @@ bool kfsw_ftp_link_is_ready(void)
 {
 	struct kfsw_csp_info csp_info;
 
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	return csp_info.initialized && csp_info.router_running;
 }
 

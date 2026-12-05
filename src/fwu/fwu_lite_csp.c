@@ -159,7 +159,7 @@ int kfsw_fwu_lite_server_start(void)
 		result = -EALREADY;
 		goto out;
 	}
-	kfsw_csp_get_info(&info);
+	(void)kfsw_csp_get_info(&info);
 	if (!info.initialized || !info.router_running) {
 		result = -EACCES;
 		goto out;

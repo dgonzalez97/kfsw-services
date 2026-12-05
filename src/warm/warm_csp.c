@@ -49,7 +49,7 @@ int kfsw_warm_peer_start(enum kfsw_warm_core core, uint64_t session, uint16_t pe
 		result = -EALREADY;
 		goto done;
 	}
-	kfsw_csp_get_info(&info);
+	(void)kfsw_csp_get_info(&info);
 	if (!info.initialized || !info.router_running || interface_name == NULL || peer == 0U ||
 	    peer >= KFSW_CSP_BROADCAST_ADDRESS || csp_iflist_get_by_addr(peer) != NULL) {
 		result = -EINVAL;

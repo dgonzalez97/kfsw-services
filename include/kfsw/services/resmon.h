@@ -90,8 +90,8 @@ int kfsw_resmon_stop(void);
  */
 int kfsw_resmon_sample(void);
 
-/** Copy the current measurements and counters. */
-void kfsw_resmon_get_status(struct kfsw_resmon_status *status);
+/** Copy the current measurements and counters. Returns 0, or -EINVAL when @p status is NULL. */
+int kfsw_resmon_get_status(struct kfsw_resmon_status *status);
 
 /**
  * @brief Set the stack use that raises an event, as a percentage.

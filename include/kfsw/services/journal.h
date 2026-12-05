@@ -48,8 +48,8 @@ int kfsw_journal_flush(void);
 /** Read a committed record by age, newest first. No records are consumed. */
 int kfsw_journal_get(uint16_t age, struct kfsw_journal_record *record);
 
-/** Copy the current status. */
-void kfsw_journal_get_stats(struct kfsw_journal_stats *stats);
+/** Copy the current status. Returns 0, or -EINVAL when @p stats is NULL. */
+int kfsw_journal_get_stats(struct kfsw_journal_stats *stats);
 
 /** @} */
 

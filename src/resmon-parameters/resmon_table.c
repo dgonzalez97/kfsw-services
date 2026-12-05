@@ -22,7 +22,7 @@ static void sample_state(void)
 {
 	struct kfsw_resmon_status status;
 
-	kfsw_resmon_get_status(&status);
+	(void)kfsw_resmon_get_status(&status);
 	resmon_sweeps = status.sweeps;
 	resmon_alerts = status.alerts;
 	resmon_worst_percent = status.worst_used_percent;

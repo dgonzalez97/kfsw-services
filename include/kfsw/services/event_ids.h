@@ -6,7 +6,7 @@
 /**
  * Event IDs of the boot service. IDs are never reused.
  */
-enum kfsw_event_boot_id {
+enum kfsw_boot_event {
 	/** Startup finished. Payload: reset cause big-endian u32, then a byte
 	 *  that is non-zero when the cause could not be read. */
 	KFSW_EVENT_BOOT_READY = 1,

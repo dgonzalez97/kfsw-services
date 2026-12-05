@@ -174,8 +174,8 @@ int kfsw_hk_set_period(uint8_t report, uint32_t period_ms);
 /** Read the configured period. */
 int kfsw_hk_get_period(uint8_t report, uint32_t *period_ms);
 
-/** Copy the service counters. */
-void kfsw_hk_get_stats(struct kfsw_hk_stats *stats);
+/** Copy the service counters. Returns 0, or -EINVAL when @p stats is NULL. */
+int kfsw_hk_get_stats(struct kfsw_hk_stats *stats);
 
 /**
  * @brief Start or stop periodic collection.

@@ -118,7 +118,7 @@ typedef bool (*kfsw_ftp_list_visitor_t)(const struct kfsw_ftp_entry *entry, void
  * payload: peer node as big-endian u16, then the byte count and CRC32 as
  * big-endian u32.
  */
-enum kfsw_event_ftp_id {
+enum kfsw_ftp_event {
 	/** An upload committed on the peer. */
 	KFSW_EVENT_FTP_PUT_DONE = 1,
 	/** A download committed locally. */

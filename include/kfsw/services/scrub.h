@@ -142,8 +142,8 @@ int kfsw_scrub_sweep_region(enum kfsw_scrub_region region);
  */
 int kfsw_scrub_learn(enum kfsw_scrub_region region);
 
-/** Copy the counters. */
-void kfsw_scrub_get_status(struct kfsw_scrub_status *status);
+/** Copy the counters. Returns 0, or -EINVAL when @p status is NULL. */
+int kfsw_scrub_get_status(struct kfsw_scrub_status *status);
 
 /** Read one region's last result. Returns -EINVAL for an unknown region. */
 int kfsw_scrub_get_result(enum kfsw_scrub_region region, struct kfsw_scrub_result *result);

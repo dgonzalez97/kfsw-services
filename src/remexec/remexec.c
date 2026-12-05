@@ -299,11 +299,13 @@ bool kfsw_remexec_is_initialized(void)
 	return service.initialized;
 }
 
-void kfsw_remexec_get_stats(struct kfsw_remexec_stats *stats)
+int kfsw_remexec_get_stats(struct kfsw_remexec_stats *stats)
 {
-	if (stats != NULL) {
-		*stats = service.stats;
+	if (stats == NULL) {
+		return -EINVAL;
 	}
+	*stats = service.stats;
+	return 0;
 }
 
 const char *kfsw_remexec_last_refusal(void)

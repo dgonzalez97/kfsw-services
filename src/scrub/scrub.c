@@ -360,14 +360,15 @@ int kfsw_scrub_stop(void)
 	return 0;
 }
 
-void kfsw_scrub_get_status(struct kfsw_scrub_status *status)
+int kfsw_scrub_get_status(struct kfsw_scrub_status *status)
 {
 	if (status == NULL) {
-		return;
+		return -EINVAL;
 	}
 	k_mutex_lock(&scrub_lock, K_FOREVER);
 	*status = scrub_state;
 	k_mutex_unlock(&scrub_lock);
+	return 0;
 }
 
 int kfsw_scrub_get_result(enum kfsw_scrub_region region, struct kfsw_scrub_result *result)

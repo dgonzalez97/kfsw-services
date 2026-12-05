@@ -113,8 +113,8 @@ void kfsw_event_visit(kfsw_event_visitor_t visitor, void *context);
  */
 int kfsw_event_get(uint16_t age, struct kfsw_event_record *record);
 
-/** Copy the current counters. */
-void kfsw_event_get_stats(struct kfsw_event_stats *stats);
+/** Copy the current counters. Returns 0, or -EINVAL when @p stats is NULL. */
+int kfsw_event_get_stats(struct kfsw_event_stats *stats);
 
 /** Discard held records. Counters are preserved. */
 void kfsw_event_clear(void);

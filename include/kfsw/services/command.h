@@ -84,7 +84,7 @@ enum kfsw_command_status {
  * Event IDs of the command service. IDs are never reused. Payload: command ID
  * and source node as big-endian u16, then the status byte.
  */
-enum kfsw_event_command_id {
+enum kfsw_command_event {
 	/** A command ran, whatever its outcome. */
 	KFSW_EVENT_COMMAND_INVOKED = 1,
 	/** A request named a command this node does not implement. */

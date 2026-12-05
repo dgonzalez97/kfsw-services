@@ -922,14 +922,15 @@ int kfsw_limits_init(void)
 	return result;
 }
 
-void kfsw_limits_get_status(struct kfsw_limits_status *status)
+int kfsw_limits_get_status(struct kfsw_limits_status *status)
 {
 	if (status == NULL) {
-		return;
+		return -EINVAL;
 	}
 	k_mutex_lock(&state_lock, K_FOREVER);
 	*status = state;
 	k_mutex_unlock(&state_lock);
+	return 0;
 }
 
 void kfsw_limits_visit_rules(kfsw_limits_visitor_t visitor, void *context)

@@ -237,10 +237,10 @@ int kfsw_journal_get(uint16_t age, struct kfsw_journal_record *record)
 	return result;
 }
 
-void kfsw_journal_get_stats(struct kfsw_journal_stats *stats)
+int kfsw_journal_get_stats(struct kfsw_journal_stats *stats)
 {
 	if (stats == NULL) {
-		return;
+		return -EINVAL;
 	}
 	k_mutex_lock(&journal_lock, K_FOREVER);
 	stats->held = store.held;
@@ -259,4 +259,5 @@ void kfsw_journal_get_stats(struct kfsw_journal_stats *stats)
 	stats->last_error = last_error;
 	stats->ready = store.ready;
 	k_mutex_unlock(&journal_lock);
+	return 0;
 }

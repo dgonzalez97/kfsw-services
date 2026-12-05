@@ -20,7 +20,7 @@ static void sample_state(void)
 {
 	struct kfsw_remexec_stats stats;
 
-	kfsw_remexec_get_stats(&stats);
+	(void)kfsw_remexec_get_stats(&stats);
 	remexec_accepted = stats.accepted;
 	remexec_refused = stats.refused;
 	remexec_truncated = stats.truncated;

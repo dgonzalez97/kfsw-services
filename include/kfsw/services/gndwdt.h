@@ -83,8 +83,8 @@ extern const struct kfsw_command_definition_set kfsw_gndwdt_command_definitions;
  */
 int kfsw_gndwdt_evaluate(void);
 
-/** Copy the current status. */
-void kfsw_gndwdt_get_status(struct kfsw_gndwdt_status *status);
+/** Copy the current status. Returns 0, or -EINVAL when @p status is NULL. */
+int kfsw_gndwdt_get_status(struct kfsw_gndwdt_status *status);
 
 /**
  * @brief Set the feed timeout.

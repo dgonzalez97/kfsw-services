@@ -837,7 +837,7 @@ static int server_start(void)
 		return -EINVAL;
 	}
 
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (!csp_info.initialized) {
 		return -EACCES;
 	}
@@ -886,7 +886,7 @@ static int validate_remote_node(uint16_t node)
 	struct kfsw_csp_info csp_info;
 	const unsigned int host_bits = csp_id_get_host_bits();
 
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (!kfsw_param_is_initialized() || !csp_info.initialized || !csp_info.router_running) {
 		return -EACCES;
 	}
