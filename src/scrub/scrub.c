@@ -9,6 +9,7 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
 
+#include <kfsw/platform/time.h>
 #include <kfsw/services/event.h>
 #include <kfsw/services/fwu.h>
 #include <kfsw/services/log.h>
@@ -268,7 +269,7 @@ int kfsw_scrub_sweep(void)
 	if (scrub_state.sweeps < UINT32_MAX) {
 		scrub_state.sweeps++;
 	}
-	scrub_state.last_sweep_ms = (uint32_t)k_uptime_get_32();
+	scrub_state.last_sweep_ms = (uint32_t)kfsw_time_monotonic_ms();
 	k_mutex_unlock(&scrub_lock);
 	return swept;
 }

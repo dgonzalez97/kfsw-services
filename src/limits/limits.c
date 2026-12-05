@@ -758,12 +758,12 @@ static size_t evaluate_remote(void)
 	uint32_t interval = kfsw_limits_interval_ms;
 	uint32_t budget = (interval == 0U) ? LIMITS_REMOTE_BUDGET_MS
 					   : MIN(interval / 2U, LIMITS_REMOTE_BUDGET_MS);
-	int64_t deadline = k_uptime_get() + budget;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + budget;
 	size_t evaluated = 0U;
 	size_t groups;
 
 	while ((groups = pending_groups()) != 0U) {
-		int64_t now = k_uptime_get();
+		int64_t now = (int64_t)kfsw_time_monotonic_ms();
 		int64_t left = deadline - now;
 		size_t first = remote_resume;
 		size_t count = 0U;

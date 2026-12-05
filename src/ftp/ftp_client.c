@@ -9,6 +9,7 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
 
+#include <kfsw/platform/time.h>
 #include <kfsw/platform/storage.h>
 #include <kfsw/services/ftp.h>
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_FTP
@@ -404,7 +405,7 @@ static void report_transfer(struct kfsw_ftp_transfer_result *transfer_result, ui
 {
 	transfer_result->bytes = bytes;
 	transfer_result->crc32 = crc32;
-	transfer_result->duration_ms = k_uptime_get_32() - started_ms;
+	transfer_result->duration_ms = (uint32_t)kfsw_time_monotonic_ms() - started_ms;
 }
 
 /* Record the transfer result as an event. */
@@ -458,7 +459,7 @@ int kfsw_ftp_put_ex(uint16_t node, const char *local_path, const char *remote_pa
 	}
 	memset(transfer_result, 0, sizeof(*transfer_result));
 	k_mutex_lock(&kfsw_ftp_client_lock, K_FOREVER);
-	started_ms = k_uptime_get_32();
+	started_ms = (uint32_t)kfsw_time_monotonic_ms();
 	kfsw_ftp_status_begin(false, request.request_id);
 	result = validate_client(node);
 	if (result == 0) {
@@ -662,7 +663,7 @@ int kfsw_ftp_get_ex(uint16_t node, const char *remote_path, const char *local_pa
 	}
 	memset(transfer_result, 0, sizeof(*transfer_result));
 	k_mutex_lock(&kfsw_ftp_client_lock, K_FOREVER);
-	started_ms = k_uptime_get_32();
+	started_ms = (uint32_t)kfsw_time_monotonic_ms();
 	kfsw_ftp_status_begin(false, request.request_id);
 	result = validate_client(node);
 	if (result == 0) {

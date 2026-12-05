@@ -9,6 +9,8 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
 
+#include <kfsw/platform/time.h>
+
 #include <csp/csp.h>
 #include <csp/csp_id.h>
 
@@ -550,7 +552,7 @@ K_THREAD_DEFINE(kfsw_param_value_thread, CONFIG_KFSW_PARAM_VALUE_STACK_SIZE, val
 
 static uint32_t remaining_ms(int64_t deadline)
 {
-	return (uint32_t)CLAMP(deadline - k_uptime_get(), 0, UINT32_MAX);
+	return (uint32_t)CLAMP(deadline - (int64_t)kfsw_time_monotonic_ms(), 0, UINT32_MAX);
 }
 
 /* Table zero walks every parameter; any other walks that table alone. */
@@ -637,7 +639,7 @@ static uint32_t list_fingerprint(uint8_t table)
 
 static void serve_list(csp_conn_t *connection)
 {
-	int64_t deadline = k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
 	uint16_t total;
 
 	for (uint16_t index = 0;; index++) {
@@ -1131,7 +1133,7 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 
 int kfsw_param_remote_tables(uint16_t node, kfsw_param_table_visitor_t visitor, void *context)
 {
-	int64_t deadline = k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
 	uint8_t from = 0U;
 	int result = validate_remote_node(node);
 
@@ -1235,7 +1237,7 @@ int kfsw_param_remote_tables(uint16_t node, kfsw_param_table_visitor_t visitor, 
 
 int kfsw_param_remote_refresh(uint16_t node)
 {
-	int64_t deadline = k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
 	int result = k_mutex_lock(&kfsw_param_remote_lock, K_MSEC(remaining_ms(deadline)));
 
 	if (result != 0) {
@@ -1822,7 +1824,8 @@ int kfsw_param_remote_get_many(uint16_t node, const char *const *names, size_t c
 			       struct kfsw_param_value *values)
 {
 	return kfsw_param_remote_get_many_until(node, names, count, values,
-						k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS +
+						(int64_t)kfsw_time_monotonic_ms() +
+							CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS +
 							CONFIG_KFSW_PARAM_TIMEOUT_MS);
 }
 
@@ -1833,8 +1836,8 @@ int kfsw_param_remote_get(uint16_t node, const char *name, struct kfsw_param_val
 
 int kfsw_param_remote_set(uint16_t node, const char *name, const struct kfsw_param_value *value)
 {
-	int64_t deadline =
-		k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS + CONFIG_KFSW_PARAM_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS +
+			   CONFIG_KFSW_PARAM_TIMEOUT_MS;
 	if (k_mutex_lock(&kfsw_param_remote_lock, K_MSEC(remaining_ms(deadline))) != 0) {
 		return -ETIMEDOUT;
 	}
@@ -1860,13 +1863,14 @@ int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, v
 int kfsw_param_remote_visit(uint16_t node, kfsw_param_visitor_t visitor, void *context)
 {
 	return kfsw_param_remote_visit_until(node, visitor, context,
-					     k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS);
+					     (int64_t)kfsw_time_monotonic_ms() +
+						     CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS);
 }
 
 int kfsw_param_remote_visit_table(uint16_t node, uint8_t table, kfsw_param_visitor_t visitor,
 				  void *context)
 {
-	int64_t deadline = k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
 	int result;
 
 	if (table == 0U) {

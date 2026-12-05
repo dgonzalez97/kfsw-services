@@ -8,6 +8,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 
+#include <kfsw/platform/time.h>
+
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_PARAM
 #include <kfsw/services/log.h>
 #include <kfsw/services/parameter.h>
@@ -242,7 +244,7 @@ void kfsw_param_table_lock(void)
 
 int kfsw_param_table_lock_until(int64_t deadline)
 {
-	int64_t remaining = deadline - k_uptime_get();
+	int64_t remaining = deadline - (int64_t)kfsw_time_monotonic_ms();
 
 	return remaining <= 0 ? -ETIMEDOUT : k_mutex_lock(&kfsw_param_lock, K_MSEC(remaining));
 }

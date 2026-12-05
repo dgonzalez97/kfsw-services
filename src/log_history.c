@@ -6,6 +6,8 @@
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/util.h>
 
+#include <kfsw/platform/time.h>
+
 #include "log_history_internal.h"
 
 #if CONFIG_KFSW_LOG_HISTORY_RETAINED
@@ -122,7 +124,7 @@ void kfsw_log_history_append(uint8_t module, uint8_t severity, const char *forma
 	}
 	*record = (struct kfsw_log_encoded){
 		.sequence = header.next_sequence++,
-		.uptime_ms = (uint64_t)k_uptime_get(),
+		.uptime_ms = kfsw_time_monotonic_ms(),
 		.module = module,
 		.severity = severity,
 		.truncated = truncated,

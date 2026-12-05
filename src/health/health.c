@@ -531,12 +531,12 @@ static void supervisor(void *unused1, void *unused2, void *unused3)
 		interval = health_interval_ms;
 		k_mutex_unlock(&health_lock);
 #if CONFIG_KFSW_HEALTH_TIMING
-		due = k_uptime_get() + interval;
+		due = (int64_t)kfsw_time_monotonic_ms() + interval;
 #endif
 		/* Woken early for a takeover or a new interval. */
 		(void)k_sem_take(&health_wake, K_MSEC(interval));
 #if CONFIG_KFSW_HEALTH_TIMING
-		int64_t late = k_uptime_get() - due;
+		int64_t late = (int64_t)kfsw_time_monotonic_ms() - due;
 
 		if (late > 0) {
 			k_mutex_lock(&health_lock, K_FOREVER);

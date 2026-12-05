@@ -7,6 +7,8 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 
+#include <kfsw/platform/time.h>
+
 #if CONFIG_KFSW_CSP
 #include <csp/csp_iflist.h>
 #include <kfsw/comms/csp.h>
@@ -187,7 +189,7 @@ static int entry_declared_width(const struct kfsw_hk_entry *entry, size_t *width
 			return -EINVAL;
 		}
 		result = kfsw_param_remote_visit_until(entry->node, match_width, &search,
-						       k_uptime_get() +
+						       (int64_t)kfsw_time_monotonic_ms() +
 							       CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS);
 #else
 		return -ENOTSUP;
@@ -300,7 +302,7 @@ static int define_impl(uint8_t report, const struct kfsw_hk_entry *requested, si
 	target->entry_count = (uint8_t)count;
 	target->payload_bytes = definition.payload_bytes;
 	target->defined = true;
-	target->next_uptime_ms = k_uptime_get() + target->period_ms;
+	target->next_uptime_ms = (int64_t)kfsw_time_monotonic_ms() + target->period_ms;
 	/* A new definition discards the old samples. */
 	target->held = 0U;
 	target->next_slot = 0U;
@@ -430,7 +432,8 @@ int kfsw_hk_collect_report(const struct kfsw_hk_definition *entry, struct kfsw_h
 {
 	uint8_t flags = 0U;
 #if CONFIG_KFSW_PARAM_CSP
-	int64_t remote_deadline = k_uptime_get() + CONFIG_KFSW_HK_REMOTE_BUDGET_MS;
+	int64_t remote_deadline =
+		(int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_HK_REMOTE_BUDGET_MS;
 #endif
 
 	if ((entry == NULL) || (sample == NULL)) {
@@ -698,7 +701,8 @@ static int set_period_impl(uint8_t report, uint32_t period_ms)
 	}
 	schedule_revisions[report]++;
 	target->period_ms = period_ms;
-	target->next_uptime_ms = (period_ms == 0U) ? 0 : (k_uptime_get() + (int64_t)period_ms);
+	target->next_uptime_ms =
+		(period_ms == 0U) ? 0 : ((int64_t)kfsw_time_monotonic_ms() + (int64_t)period_ms);
 	kfsw_hk_unlock();
 	kfsw_hk_wake();
 
@@ -971,7 +975,7 @@ void kfsw_hk_restore_report(uint8_t index, const struct kfsw_hk_definition *defi
 		report->payload_bytes = definition->payload_bytes;
 		report->defined = true;
 		report->period_ms = period_ms;
-		report->next_uptime_ms = k_uptime_get() + period_ms;
+		report->next_uptime_ms = (int64_t)kfsw_time_monotonic_ms() + period_ms;
 #if CONFIG_KFSW_HK_STORE
 		report->sequence = kfsw_hk_store_restore_sequence(index);
 #endif

@@ -450,7 +450,7 @@ int kfsw_param_remote_get(uint16_t node, const char *name, struct kfsw_param_val
 int kfsw_param_remote_get_many(uint16_t node, const char *const *names, size_t count,
 			       struct kfsw_param_value *values);
 
-/** Same read with an absolute k_uptime_get() deadline, including mutex waits. */
+/** Same read with an absolute kfsw_time_monotonic_ms() deadline, including mutex waits. */
 int kfsw_param_remote_get_many_until(uint16_t node, const char *const *names, size_t count,
 				     struct kfsw_param_value *values, int64_t deadline);
 

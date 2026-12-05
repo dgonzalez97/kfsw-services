@@ -8,6 +8,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 
+#include <kfsw/platform/time.h>
+
 #include <csp/csp.h>
 #include <csp/csp_buffer.h>
 
@@ -102,8 +104,8 @@ static void serve_request(csp_conn_t *connection, uint16_t source_node)
 		if (request.opcode == KFSW_COMMAND_OP_PREPARE) {
 			(void)kfsw_command_retry_random(&fresh);
 		}
-		kfsw_command_retry_dispatch(&retry_cache, &source, &request, fresh, k_uptime_get(),
-					    &token, &result);
+		kfsw_command_retry_dispatch(&retry_cache, &source, &request, fresh,
+					    (int64_t)kfsw_time_monotonic_ms(), &token, &result);
 #else
 		result.status = KFSW_COMMAND_UNAVAILABLE;
 #endif

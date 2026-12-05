@@ -4,6 +4,7 @@
 
 #include <zephyr/kernel.h>
 
+#include <kfsw/platform/time.h>
 #include <kfsw/services/ftp.h>
 
 #include "ftp_internal.h"
@@ -109,7 +110,7 @@ void kfsw_ftp_status_begin(bool server, uint32_t request_id)
 	memset(&status_slots[server], 0, sizeof(status_slots[server]));
 	status_slots[server].value.request_id = request_id;
 	status_slots[server].value.active = true;
-	status_slots[server].started_ms = k_uptime_get_32();
+	status_slots[server].started_ms = (uint32_t)kfsw_time_monotonic_ms();
 	k_spin_unlock(&status_lock, key);
 }
 
@@ -127,7 +128,7 @@ void kfsw_ftp_status_progress(bool server, uint32_t done, uint32_t total)
 
 static void update_rate(bool server)
 {
-	uint32_t elapsed = k_uptime_get_32() - status_slots[server].started_ms;
+	uint32_t elapsed = (uint32_t)kfsw_time_monotonic_ms() - status_slots[server].started_ms;
 	uint32_t moved = status_slots[server].value.bytes_done - status_slots[server].initial_bytes;
 	status_slots[server].value.rate_Bps =
 		elapsed == 0 ? 0 : (uint32_t)(((uint64_t)moved * 1000U) / elapsed);

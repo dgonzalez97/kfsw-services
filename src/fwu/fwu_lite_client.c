@@ -4,6 +4,7 @@
 #include <csp/csp.h>
 #include <kfsw/comms/csp.h>
 #include <kfsw/platform/storage.h>
+#include <kfsw/platform/time.h>
 #include <kfsw/services/fwu_lite.h>
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_FWU
 #include <kfsw/services/log.h>
@@ -125,7 +126,7 @@ static bool correlated(const struct kfsw_fwu_lite_message *request,
 static csp_packet_t *read_before_deadline(csp_conn_t *connection, int64_t deadline)
 {
 	for (;;) {
-		int64_t remaining = deadline - k_uptime_get();
+		int64_t remaining = deadline - (int64_t)kfsw_time_monotonic_ms();
 		csp_packet_t *packet;
 
 		if (remaining <= 0) {
@@ -146,7 +147,7 @@ static int exchange(csp_conn_t *connection, const struct kfsw_fwu_lite_message *
 		    uint32_t accepted, uint32_t crc)
 {
 	csp_packet_t *packet = csp_buffer_get(0);
-	int64_t deadline = k_uptime_get() + kfsw_fwu_lite_get_timeout_ms();
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + kfsw_fwu_lite_get_timeout_ms();
 	size_t encoded;
 	bool incompatible = false;
 	int result;
@@ -170,7 +171,7 @@ static int exchange(csp_conn_t *connection, const struct kfsw_fwu_lite_message *
 		if (packet == NULL) {
 			break;
 		}
-		if (k_uptime_get() >= deadline) {
+		if ((int64_t)kfsw_time_monotonic_ms() >= deadline) {
 			csp_buffer_free(packet);
 			break;
 		}
@@ -187,7 +188,7 @@ static int exchange(csp_conn_t *connection, const struct kfsw_fwu_lite_message *
 			result = remote_error(reply.status);
 		}
 		csp_buffer_free(packet);
-		if (k_uptime_get() >= deadline) {
+		if ((int64_t)kfsw_time_monotonic_ms() >= deadline) {
 			break;
 		}
 		if (match) {
