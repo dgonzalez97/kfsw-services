@@ -248,6 +248,40 @@ static int prepare_upload_target(struct kfsw_ftp_transfer *transfer, bool may_re
 	return 0;
 }
 
+/* Check the request and open where the upload goes: the firmware slot for
+ * the reserved path, otherwise a temporary file beside the target.
+ */
+static int open_upload(struct kfsw_ftp_transfer *transfer, const struct kfsw_ftp_message *request)
+{
+	int result;
+
+	if ((request->data_size != 0U) || (request->status != 0U) ||
+	    ((request->flags & (uint8_t)~KFSW_FTP_FLAG_RESUME) != 0U) || (request->offset != 0U)) {
+		return -EBADMSG;
+	}
+	result = resolve_message_path(request, false);
+	if (result != 0) {
+		return result;
+	}
+#if CONFIG_KFSW_FWU_STANDARD
+	/* A put to the reserved path is a firmware upload. */
+	if (kfsw_ftp_path_is_firmware(request->path, request->path_size)) {
+		result = kfsw_ftp_transfer_open_firmware_sink(transfer);
+		if (result != 0) {
+			return result;
+		}
+	}
+	if (transfer->firmware) {
+		return 0;
+	}
+#endif
+	result = prepare_upload_target(transfer, (request->flags & KFSW_FTP_FLAG_RESUME) != 0U);
+	if (result != 0) {
+		return result;
+	}
+	return kfsw_ftp_transfer_open_sink(transfer, server_workspace.temporary_path);
+}
+
 static int serve_put(struct kfsw_ftp_link *link, const struct kfsw_ftp_message *request,
 		     const struct kfsw_ftp_options *options)
 {
@@ -261,35 +295,8 @@ static int serve_put(struct kfsw_ftp_link *link, const struct kfsw_ftp_message *
 		.crc32 = request->crc32,
 		.data_opcode = KFSW_FTP_OP_PUT_DATA,
 	};
-	int result;
+	int result = open_upload(&transfer, request);
 
-	if ((request->data_size != 0U) || (request->status != 0U) ||
-	    ((request->flags & (uint8_t)~KFSW_FTP_FLAG_RESUME) != 0U) || (request->offset != 0U)) {
-		result = -EBADMSG;
-	} else {
-		result = resolve_message_path(request, false);
-	}
-#if CONFIG_KFSW_FWU_STANDARD
-	/* A put to the reserved path is a firmware upload. */
-	if ((result == 0) && kfsw_ftp_path_is_firmware(request->path, request->path_size)) {
-		result = kfsw_ftp_transfer_open_firmware_sink(&transfer);
-		if (result != 0) {
-			kfsw_ftp_status_end(true, result);
-			return send_status(link, KFSW_FTP_OP_PUT_RESULT, request->request_id,
-					   wire_status(result), 0U, 0U);
-		}
-	}
-	if ((result == 0) && !transfer.firmware) {
-#else
-	if (result == 0) {
-#endif
-		result = prepare_upload_target(&transfer,
-					       (request->flags & KFSW_FTP_FLAG_RESUME) != 0U);
-		if (result == 0) {
-			result = kfsw_ftp_transfer_open_sink(&transfer,
-							     server_workspace.temporary_path);
-		}
-	}
 	if (result != 0) {
 		kfsw_ftp_status_end(true, result);
 		return send_status(link, KFSW_FTP_OP_PUT_RESULT, request->request_id,
