@@ -594,6 +594,23 @@ static const param_t *local_entry_by_name(const char *name)
 	return NULL;
 }
 
+/* A renamed parameter, found by the name it had, among the same entries. */
+static const param_t *local_entry_by_former_name(const char *name)
+{
+	for (size_t i = 0; i < kfsw_param_entry_count(); i++) {
+		const param_t *param = &local_parameters[i];
+		const char *former = kfsw_param_entry_at(i)->definition->former_name;
+
+		if ((param->mask & PM_HIDDEN) != 0U) {
+			continue;
+		}
+		if ((former != NULL) && (strcmp(former, name) == 0)) {
+			return param;
+		}
+	}
+	return NULL;
+}
+
 static size_t encode_descriptor(const param_t *param, uint8_t *data)
 {
 	param_transfer3_t *wire = (param_transfer3_t *)data;
@@ -754,6 +771,7 @@ static void serve_lookup(csp_conn_t *connection, const csp_packet_t *request)
 	char name[KFSW_PARAM_NAME_MAX + 1U];
 	size_t length = request->length - 1U;
 	const param_t *param;
+	bool former = false;
 	csp_packet_t *reply;
 
 	if ((length == 0U) || (length > KFSW_PARAM_NAME_MAX)) {
@@ -763,6 +781,10 @@ static void serve_lookup(csp_conn_t *connection, const csp_packet_t *request)
 	name[length] = '\0';
 
 	param = local_entry_by_name(name);
+	if (param == NULL) {
+		param = local_entry_by_former_name(name);
+		former = (param != NULL);
+	}
 	reply = csp_buffer_get(CSP_BUFFER_SIZE);
 	if (reply == NULL) {
 		return;
@@ -771,8 +793,17 @@ static void serve_lookup(csp_conn_t *connection, const csp_packet_t *request)
 	reply->data[1] = (param == NULL) ? KFSW_PARAM_LIST_END : KFSW_PARAM_LIST_ITEM;
 	reply->length = KFSW_PARAM_LIST_LOOKUP_HEADER;
 	if (param != NULL) {
-		reply->length +=
-			encode_descriptor(param, &reply->data[KFSW_PARAM_LIST_LOOKUP_HEADER]);
+		param_transfer3_t *wire =
+			(param_transfer3_t *)&reply->data[KFSW_PARAM_LIST_LOOKUP_HEADER];
+
+		reply->length += encode_descriptor(param, (uint8_t *)wire);
+		/* Answered under the name asked for, which the asking node checks;
+		 * the wire ID it then uses is the same either way.
+		 */
+		if (former) {
+			memset(wire->name, 0, sizeof(wire->name));
+			memcpy(wire->name, name, MIN(length, sizeof(wire->name) - 1U));
+		}
 	}
 	csp_send(connection, reply);
 }
@@ -1528,7 +1559,25 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
  * Returns -ENOTSUP when the node doesn't answer the lookup, so the caller can
  * fall back to the list.
  */
-static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool resend)
+/* The descriptor already held for this wire ID, when a lookup by a former name
+ * answers with a parameter the cache knows under its current one.
+ */
+static bool cached_with_id(uint16_t node, uint16_t id, const param_t **found)
+{
+	if (cached_node != node) {
+		return false;
+	}
+	for (size_t i = 0; i < cached_count; i++) {
+		if (cached[i]->id == id) {
+			*found = cached[i];
+			return true;
+		}
+	}
+	return false;
+}
+
+static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool resend,
+			 const param_t **found)
 {
 	size_t length = strlen(name);
 	csp_conn_t *connection;
@@ -1591,10 +1640,16 @@ static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool
 
 				if (strcmp(wire->name, name) != 0) {
 					result = -EBADMSG;
+				} else if (cached_with_id(node, sys_get_be16(data), found)) {
+					/* A former name of a parameter already held. */
+					result = 0;
 				} else {
 					memset(data + size, 0, sizeof(*wire) - size);
 					result =
 						stage_remote_descriptor(node, wire, data, deadline);
+					if (result == 0) {
+						*found = cached[cached_count - 1U];
+					}
 				}
 			}
 		}
@@ -1621,9 +1676,8 @@ static int find_remote(uint16_t node, const char *name, const param_t **found, i
 		}
 	}
 
-	result = lookup_remote(node, name, deadline, resend);
+	result = lookup_remote(node, name, deadline, resend, found);
 	if (result == 0) {
-		*found = cached[cached_count - 1U];
 		return 0;
 	}
 	if (result != -ENOTSUP) {

@@ -109,6 +109,17 @@ struct kfsw_param_value {
 	};
 };
 
+/**
+ * Version of the interface the ground sees: parameter names, commands and
+ * their replies. Raised once for each change a ground tool has to follow, and
+ * readable on the node as the parameter param_icd_version.
+ *
+ * 2: prefixed names for the core and button tables (the former names still
+ * resolve), the button table renamed to button, and a 64-bit uptime in
+ * the info command reply.
+ */
+#define KFSW_ICD_VERSION 2U
+
 /** Longest parameter name, excluding the terminator. Longer names are refused. */
 #define KFSW_PARAM_NAME_MAX 32U
 
@@ -224,6 +235,13 @@ struct kfsw_param_definition {
 	uint16_t capacity;
 	uint32_t flags;
 	const char *name;
+	/**
+	 * The name this parameter had before it was renamed, or NULL. A lookup by
+	 * name still finds it under this one, so a stored snapshot, a rule file or
+	 * a ground script written for the old name keeps working. Listings carry
+	 * only @ref name.
+	 */
+	const char *former_name;
 	const char *unit;
 	const char *description;
 	void *value;

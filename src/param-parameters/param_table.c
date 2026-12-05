@@ -18,6 +18,7 @@ static uint32_t param_save_failures;
 static uint32_t param_requests_dropped;
 static uint32_t param_read_resends;
 static uint8_t param_autosave;
+static uint8_t param_icd_version;
 #if CONFIG_KFSW_PARAM_PERSISTENCE
 static uint32_t param_persist_bytes;
 static uint32_t param_persist_max_bytes;
@@ -185,6 +186,15 @@ static const struct kfsw_param_definition param_param_definitions[] = {
 		.description = "Snapshot writes that failed since boot",
 		.value = &param_save_failures,
 		.sample = sample_save_failures,
+	},
+	{
+		.offset = 0x28U,
+		.type = KFSW_PARAM_U8,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY | KFSW_PARAM_FLAG_SYSTEM_INFO,
+		.name = "param_icd_version",
+		.description = "Version of the interface the ground sees",
+		.value = &param_icd_version,
+		.default_value = {.u8 = KFSW_ICD_VERSION},
 	},
 };
 

@@ -40,6 +40,23 @@ static bool name_is_within_limit(const char *name)
 	return false;
 }
 
+static bool same_name(const char *first, const char *second)
+{
+	return (first != NULL) && (second != NULL) && (strcmp(first, second) == 0);
+}
+
+/* A name, current or former, answers for one parameter only. */
+static bool names_clash(const struct kfsw_param_entry *entry,
+			const struct kfsw_param_definition *definition)
+{
+	const char *former = entry->definition->former_name;
+
+	return same_name(entry->info.name, definition->name) ||
+	       same_name(former, definition->name) ||
+	       same_name(entry->info.name, definition->former_name) ||
+	       same_name(former, definition->former_name);
+}
+
 static size_t scalar_size(enum kfsw_param_type type)
 {
 	switch (type) {
@@ -296,6 +313,14 @@ const struct kfsw_param_entry *kfsw_param_find_name(const char *name)
 
 	for (size_t index = 0U; index < parameter_count; index++) {
 		if (strcmp(parameter_table[index].info.name, name) == 0) {
+			return &parameter_table[index];
+		}
+	}
+	/* A renamed parameter still answers to the name it had. */
+	for (size_t index = 0U; index < parameter_count; index++) {
+		const char *former = parameter_table[index].definition->former_name;
+
+		if ((former != NULL) && (strcmp(former, name) == 0)) {
 			return &parameter_table[index];
 		}
 	}
@@ -637,6 +662,11 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 			       KFSW_PARAM_NAME_MAX);
 		return -ENAMETOOLONG;
 	}
+	if ((definition->former_name != NULL) && !name_is_within_limit(definition->former_name)) {
+		kfsw_log_error("PARAM: former name of %s is longer than %u characters",
+			       definition->name, KFSW_PARAM_NAME_MAX);
+		return -ENAMETOOLONG;
+	}
 	if (parameter_count >= KFSW_PARAM_MAX_DEFINITIONS) {
 		kfsw_log_error("PARAM: no room for %s; the table holds %u", definition->name,
 			       (unsigned int)KFSW_PARAM_MAX_DEFINITIONS);
@@ -698,7 +728,7 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 				       definition->offset, entry->info.name);
 			return -EEXIST;
 		}
-		if (strcmp(entry->info.name, definition->name) == 0) {
+		if (names_clash(entry, definition)) {
 			kfsw_log_error("PARAM: name '%s' is already registered", definition->name);
 			return -EEXIST;
 		}
