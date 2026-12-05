@@ -1,7 +1,10 @@
 #ifndef KFSW_SERVICES_EVENT_IDS_H
 #define KFSW_SERVICES_EVENT_IDS_H
 
-/** @file Stable evidence IDs, usable without enabling the producing services. */
+/**
+ * @file
+ * @brief Stable evidence IDs, usable without enabling the producing services.
+ */
 
 /**
  * Event IDs of the boot service. IDs are never reused.

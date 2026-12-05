@@ -239,7 +239,7 @@ struct kfsw_param_definition {
 	 * The name this parameter had before it was renamed, or NULL. A lookup by
 	 * name still finds it under this one, so a stored snapshot, a rule file or
 	 * a ground script written for the old name keeps working. Listings carry
-	 * only @ref name.
+	 * only @c name.
 	 */
 	const char *former_name;
 	const char *unit;

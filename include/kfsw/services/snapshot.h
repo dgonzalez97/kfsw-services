@@ -40,18 +40,31 @@ struct fs_file_t;
  * file beside the target. Follow it with kfsw_snapshot_append() for each piece
  * and then, whatever happened, kfsw_snapshot_finish().
  *
+ * @param file File object to open; pass the same one to the calls that follow.
+ * @param temporary_path Scratch file beside the target, on the same mount.
  * @retval 0 The temporary file is open.
  * @retval -ENODEV Storage is not mounted.
  * @retval <0 An errno from the filesystem; nothing is open.
  */
 int kfsw_snapshot_begin(struct fs_file_t *file, const char *temporary_path);
 
-/** Write the next piece. Returns 0 or an errno from the filesystem. */
+/**
+ * @brief Write the next piece.
+ *
+ * @param file The file opened by kfsw_snapshot_begin().
+ * @param data Bytes to write.
+ * @param size How many.
+ * @retval 0 The piece was written.
+ * @retval <0 An errno from the filesystem.
+ */
 int kfsw_snapshot_append(struct fs_file_t *file, const uint8_t *data, size_t size);
 
 /**
  * @brief Close the temporary file and, if every piece was written, put it in place.
  *
+ * @param file The file opened by kfsw_snapshot_begin().
+ * @param path Target file.
+ * @param temporary_path The scratch file given to kfsw_snapshot_begin().
  * @param result 0, or the error that stopped the appends; the target is then
  *        left alone.
  * @retval 0 The target now holds what was appended.
