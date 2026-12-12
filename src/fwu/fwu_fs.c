@@ -21,7 +21,7 @@ BUILD_ASSERT(MAX_FILE_NAME >= sizeof("firmware_1.bin") - 1U);
 static const char *const slot_names[] = {"firmware_1.bin", "firmware_2.bin"};
 static const uint8_t slot_ids[] = {
 	DT_FIXED_PARTITION_ID(DT_NODELABEL(slot0_partition)),
-	DT_FIXED_PARTITION_ID(DT_CHOSEN(kfsw_fwu_partition)),
+	DT_FIXED_PARTITION_ID(DT_NODELABEL(slot1_partition)),
 };
 
 struct slot_file {
@@ -29,7 +29,7 @@ struct slot_file {
 	uint32_t start;
 	uint32_t size;
 	uint32_t position;
-	bool secondary;
+	bool target;
 };
 
 K_MUTEX_DEFINE(slot_files_lock);
@@ -102,16 +102,19 @@ static int image_extent(struct slot_file *file, uint32_t start)
 	uint32_t tlv_size;
 	int result;
 
-	result = flash_get_page_info_by_offs(flash_area_get_device(file->area),
-					     file->area->fa_off + file->area->fa_size - 1U,
-					     &last_page);
-	if (result != 0) {
-		return result;
+	limit = file->area->fa_size;
+	if (!IS_ENABLED(CONFIG_KFSW_FWU_RECOVERY)) {
+		result = flash_get_page_info_by_offs(flash_area_get_device(file->area),
+						     file->area->fa_off + file->area->fa_size - 1U,
+						     &last_page);
+		if (result != 0) {
+			return result;
+		}
+		if (last_page.size >= limit) {
+			return -EBADMSG;
+		}
+		limit -= last_page.size;
 	}
-	if (last_page.size >= file->area->fa_size) {
-		return -EBADMSG;
-	}
-	limit = file->area->fa_size - last_page.size;
 	if ((start > limit) || (limit - start < sizeof(header))) {
 		return -EBADMSG;
 	}
@@ -155,7 +158,7 @@ static void release_image(struct slot_file *file)
 {
 	flash_area_close(file->area);
 	file->area = NULL;
-	if (file->secondary) {
+	if (file->target) {
 		kfsw_fwu_secondary_release();
 	}
 }
@@ -164,8 +167,8 @@ static int open_image(int slot, struct slot_file *file)
 {
 	int result;
 
-	file->secondary = slot == 1;
-	if (file->secondary) {
+	file->target = slot_ids[slot] == DT_FIXED_PARTITION_ID(DT_CHOSEN(kfsw_fwu_partition));
+	if (file->target) {
 		result = kfsw_fwu_secondary_acquire();
 		if (result != 0) {
 			return result;
@@ -173,7 +176,7 @@ static int open_image(int slot, struct slot_file *file)
 	}
 	result = flash_area_open(slot_ids[slot], &file->area);
 	if (result != 0) {
-		if (file->secondary) {
+		if (file->target) {
 			kfsw_fwu_secondary_release();
 		}
 		return result;
@@ -183,7 +186,7 @@ static int open_image(int slot, struct slot_file *file)
 	 * the configured offset. Confirmation can change the swap status without
 	 * moving those bytes, so locate the header instead of inferring its place.
 	 */
-	if ((result == -ENOENT) && file->secondary && (CONFIG_KFSW_FWU_SLOT_OFFSET_SECTORS != 0)) {
+	if ((result == -ENOENT) && file->target && (CONFIG_KFSW_FWU_SLOT_OFFSET_SECTORS != 0)) {
 		uint32_t offset = kfsw_fwu_slot_write_offset();
 
 		result = offset == 0U ? -EIO : image_extent(file, offset);

@@ -691,7 +691,8 @@ config KFSW_FWU_FILES
 	default y
 	help
 	  Mount /kfsw/boot with read-only firmware_1.bin and firmware_2.bin
-	  backed by slot0 and the update partition. No image copy is stored in
+	  backed by physical slot0 and slot1. In recovery slot0 is writable A,
+	  while slot1 is permanent Golden. No image copy is stored in
 	  the data filesystem. FILE_SYSTEM_MAX_FILE_NAME must allow 14 bytes.
 
 config KFSW_FWU_FILE_HANDLES
