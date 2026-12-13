@@ -10,13 +10,13 @@ static int message_shape(const struct kfsw_fwu_lite_message *m)
 		return -EMSGSIZE;
 	}
 	if ((m->version != KFSW_FWU_LITE_VERSION) || (m->direction > KFSW_FWU_LITE_REPLY) ||
-	    (m->opcode < KFSW_FWU_LITE_OP_BEGIN) || (m->opcode > KFSW_FWU_LITE_OP_ABORT) ||
+	    (m->opcode < KFSW_FWU_LITE_OP_BEGIN) || (m->opcode > KFSW_FWU_LITE_OP_GOLDEN) ||
 	    (m->request_id == 0U) || ((m->data_size != 0U) && (m->data == NULL))) {
 		return -EBADMSG;
 	}
 	if (m->direction == KFSW_FWU_LITE_REPLY) {
 		return (m->data_size == KFSW_FWU_LITE_RECEIPT_SIZE &&
-			m->status <= KFSW_FWU_LITE_STATUS_NOT_FOUND)
+			m->status <= KFSW_FWU_LITE_STATUS_OUTCOME_UNKNOWN)
 			       ? 0
 			       : -EBADMSG;
 	}
@@ -149,7 +149,7 @@ static void pack_receipt(const struct kfsw_fwu_status *s, uint8_t *data)
 int kfsw_fwu_lite_receipt(const struct kfsw_fwu_lite_message *reply, struct kfsw_fwu_status *s)
 {
 	if (reply == NULL || s == NULL || message_shape(reply) != 0 ||
-	    reply->direction != KFSW_FWU_LITE_REPLY || reply->data[0] > KFSW_FWU_VERIFIED ||
+	    reply->direction != KFSW_FWU_LITE_REPLY || reply->data[0] > KFSW_FWU_GOLDEN_READY ||
 	    (reply->data[1] & ~7U) != 0U) {
 		return -EBADMSG;
 	}
@@ -204,8 +204,9 @@ static uint8_t status_for_errno(int result)
 	}
 }
 
-int kfsw_fwu_lite_handle_peer(uint16_t peer, const struct kfsw_fwu_lite_message *request,
-			      struct kfsw_fwu_lite_message *reply, uint8_t *receipt_data)
+int kfsw_fwu_lite_handle_source(const struct kfsw_command_source *source,
+				const struct kfsw_fwu_lite_message *request,
+				struct kfsw_fwu_lite_message *reply, uint8_t *receipt_data)
 {
 	struct kfsw_fwu_status snapshot = {0};
 	struct kfsw_fwu_handle handle;
@@ -219,9 +220,10 @@ int kfsw_fwu_lite_handle_peer(uint16_t peer, const struct kfsw_fwu_lite_message 
 	reply->direction = KFSW_FWU_LITE_REPLY;
 	reply->data = receipt_data;
 	reply->data_size = KFSW_FWU_LITE_RECEIPT_SIZE;
-	handle = (struct kfsw_fwu_handle){.owner = {.kind = KFSW_FWU_OWNER_LITE, .peer = peer},
-					  .transfer_id = request->transfer_id,
-					  .generation = request->generation};
+	handle = (struct kfsw_fwu_handle){
+		.owner = {.kind = KFSW_FWU_OWNER_LITE, .peer = source ? source->node : 0U},
+		.transfer_id = request->transfer_id,
+		.generation = request->generation};
 	result = message_shape(request);
 	if (result != 0 || request->direction != KFSW_FWU_LITE_REQUEST) {
 		reply->status = KFSW_FWU_LITE_STATUS_INVALID;
@@ -252,8 +254,24 @@ int kfsw_fwu_lite_handle_peer(uint16_t peer, const struct kfsw_fwu_lite_message 
 		result = kfsw_fwu_session_verify(&handle, &snapshot);
 		break;
 	case KFSW_FWU_LITE_OP_START_FLASHING:
-		result = kfsw_fwu_session_activate(&handle, &snapshot);
+		result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, source);
+		if (result == 0) {
+			result = kfsw_fwu_session_activate(&handle, &snapshot);
+			if (result == -ESTALE || result == -ENOENT) {
+				reply->status = KFSW_FWU_LITE_STATUS_OUTCOME_UNKNOWN;
+				goto done;
+			}
+		}
 		break;
+#if CONFIG_KFSW_GOLDEN_UPDATE
+	case KFSW_FWU_LITE_OP_GOLDEN:
+		/* -ESTALE and -ENOENT are refused before Golden is erased, so they are
+		 * definite (STALE / NOT_FOUND), not outcome-unknown: the client may retry
+		 * with a fresh handle. A lost reply during the erase window remains the
+		 * unknown case on the client side. */
+		result = kfsw_fwu_session_golden(&handle, source, &snapshot);
+		break;
+#endif
 	case KFSW_FWU_LITE_OP_ABORT:
 		result = kfsw_fwu_session_abort(&handle, &snapshot);
 		break;
@@ -274,10 +292,17 @@ done:
 	return 0;
 }
 
+int kfsw_fwu_lite_handle_peer(uint16_t peer, const struct kfsw_fwu_lite_message *request,
+			      struct kfsw_fwu_lite_message *reply, uint8_t *receipt_data)
+{
+	const struct kfsw_command_source source = {.node = peer, .via_csp = true};
+	return kfsw_fwu_lite_handle_source(&source, request, reply, receipt_data);
+}
+
 const char *kfsw_fwu_lite_status_name(uint8_t status)
 {
-	static const char *const names[] = {"ok",        "invalid",   "out-of-order", "bad-block",
-					    "bad-image", "too-large", "busy",         "failed",
-					    "owner",     "stale",     "not-found"};
+	static const char *const names[] = {
+		"ok",   "invalid", "out-of-order", "bad-block", "bad-image", "too-large",
+		"busy", "failed",  "owner",        "stale",     "not-found", "outcome-unknown"};
 	return status < sizeof(names) / sizeof(names[0]) ? names[status] : "unknown";
 }

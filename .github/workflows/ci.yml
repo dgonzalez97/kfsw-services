@@ -39,6 +39,7 @@ jobs:
         uses: ./k-fsw/.github/actions/workspace
         with:
           packages: cppcheck clang-format
+          requirements: k-fsw/tools/ci/requirements.txt
 
       # After the workspace exists, so this overwrites the pinned revision west
       # just fetched. The pin is what k-fsw releases; this is what is proposed.

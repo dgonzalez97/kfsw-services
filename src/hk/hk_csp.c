@@ -131,7 +131,7 @@ static int server_start(void)
 	if (running) {
 		return 0;
 	}
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (!kfsw_hk_is_ready() || !csp_info.initialized || !csp_info.router_running) {
 		return -EACCES;
 	}

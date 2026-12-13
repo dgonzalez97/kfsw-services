@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <kfsw/services/authority.h>
 
 #include "ftp_internal.h"
 
@@ -20,6 +21,8 @@ struct kfsw_ftp_link {
 	void *connection;
 	/** Stable transport peer node, independent of connection lifetime. */
 	uint16_t peer;
+	/** Provenance of the most recently received message. */
+	struct kfsw_command_source source;
 };
 
 /** One listening endpoint. Only the backend uses the handle. */
@@ -88,6 +91,9 @@ bool kfsw_ftp_link_is_open(const struct kfsw_ftp_link *link);
  * Separate from the accept loop so tests can call it over a fake link.
  */
 void kfsw_ftp_serve_connection(struct kfsw_ftp_link *link);
+
+/** Answer status during a transfer; refuse other requests as busy, then close. */
+void kfsw_ftp_serve_busy_connection(struct kfsw_ftp_link *link);
 
 /** Bind and listen on the file-transfer port with a one-connection backlog. */
 int kfsw_ftp_link_listen(struct kfsw_ftp_listener *listener);

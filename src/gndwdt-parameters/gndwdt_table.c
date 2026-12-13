@@ -19,7 +19,7 @@ static void sample_status(void)
 {
 	struct kfsw_gndwdt_status status;
 
-	kfsw_gndwdt_get_status(&status);
+	(void)kfsw_gndwdt_get_status(&status);
 	gndwdt_enabled = status.enabled ? 1U : 0U;
 	gndwdt_running = status.running ? 1U : 0U;
 	ground_wtd_timeout = status.timeout_s;

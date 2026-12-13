@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <kfsw/services/ids.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -107,23 +109,19 @@ struct kfsw_param_value {
 	};
 };
 
+/**
+ * Version of the interface the ground sees: parameter names, commands and
+ * their replies. Raised once for each change a ground tool has to follow, and
+ * readable on the node as the parameter param_icd_version.
+ *
+ * 2: prefixed names for the core and button tables (the former names still
+ * resolve), the button table renamed to button, and a 64-bit uptime in
+ * the info command reply.
+ */
+#define KFSW_ICD_VERSION 2U
+
 /** Longest parameter name, excluding the terminator. Longer names are refused. */
 #define KFSW_PARAM_NAME_MAX 32U
-
-/**
- * Table ID bands. A parameter is addressed by table and offset, and the band
- * shows whether a table is core, service or module. Zero is reserved.
- */
-#define KFSW_PARAM_TABLE_INVALID 0U
-/** First and last table of the application, platform and comms layers. */
-#define KFSW_PARAM_TABLE_CORE_FIRST 1U
-#define KFSW_PARAM_TABLE_CORE_LAST 24U
-/** First and last service table. */
-#define KFSW_PARAM_TABLE_SERVICE_FIRST 25U
-#define KFSW_PARAM_TABLE_SERVICE_LAST 49U
-/** First and last module table. */
-#define KFSW_PARAM_TABLE_MODULE_FIRST 50U
-#define KFSW_PARAM_TABLE_MODULE_LAST 99U
 
 /** Largest offset addressable within one table. */
 #define KFSW_PARAM_OFFSET_MAX 255U
@@ -237,6 +235,13 @@ struct kfsw_param_definition {
 	uint16_t capacity;
 	uint32_t flags;
 	const char *name;
+	/**
+	 * The name this parameter had before it was renamed, or NULL. A lookup by
+	 * name still finds it under this one, so a stored snapshot, a rule file or
+	 * a ground script written for the old name keeps working. Listings carry
+	 * only @c name.
+	 */
+	const char *former_name;
 	const char *unit;
 	const char *description;
 	void *value;
@@ -463,7 +468,7 @@ int kfsw_param_remote_get(uint16_t node, const char *name, struct kfsw_param_val
 int kfsw_param_remote_get_many(uint16_t node, const char *const *names, size_t count,
 			       struct kfsw_param_value *values);
 
-/** Same read with an absolute k_uptime_get() deadline, including mutex waits. */
+/** Same read with an absolute kfsw_time_monotonic_ms() deadline, including mutex waits. */
 int kfsw_param_remote_get_many_until(uint16_t node, const char *const *names, size_t count,
 				     struct kfsw_param_value *values, int64_t deadline);
 

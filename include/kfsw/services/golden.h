@@ -2,68 +2,29 @@
 #define KFSW_SERVICES_GOLDEN_H
 
 #include <stdbool.h>
-#include <stdint.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 /**
  * @defgroup kfsw_services_golden Recovery image
  * @ingroup kfsw_services
- *
- * Installs the image held in the golden partition when the early flash boot
- * budget reaches zero. The bootloader only boots the slots, so installing means
- * copying the image into the secondary slot and asking for a trial swap.
- *
  * @{
  */
 
-/** What a recovery decision concluded. */
-enum kfsw_golden_outcome {
-	/** The running image is within its budget, or there is nothing to install. */
-	KFSW_GOLDEN_NOT_NEEDED = 0,
-	/** The recovery image is in the secondary slot and a swap is scheduled. */
-	KFSW_GOLDEN_INSTALLED,
-};
-
-/**
- * @brief Whether the golden partition holds something that looks like an image.
- *
- * Checks the bootloader's magic only. kfsw_golden_install() also checks the
- * image against its SHA-256 TLV before it erases anything; the signature is
- * checked by the bootloader when it swaps.
- */
+/** Check image magic only; MCUboot validates bounds and signature before execution. */
 bool kfsw_golden_present(void);
+/**
+ * Set the budget to zero; the caller reboots to enter Golden in place.
+ * MCUboot finishes swaps/reverts first; an unconfirmed trial still runs.
+ * Returns a negative store error on failure. Ground refill or activation exits
+ * Golden; recovery never refills itself.
+ */
+int kfsw_golden_enter(void);
 
 /**
- * @brief Copy the recovery image into the secondary slot and schedule a swap.
- *
- * The caller restarts the node. Refused with -EBUSY while the bootloader still
- * needs the secondary slot to revert, because that revert is the cheaper
- * recovery and it comes first. If cleanup fails, a later explicit install retries
- * only the exact acquired transfer before beginning another copy.
- *
- * @retval 0 on success.
- * @retval -ENOENT when the partition holds no image.
- * @retval -EBADMSG when the image does not match its own SHA-256 TLV; the
- *         secondary slot is left untouched.
- * @retval -ENODEV when this build has no golden partition.
+ * Stable wire ID of golden_enter (formerly golden_install, same number), which
+ * calls kfsw_golden_enter(). The composition registers the command, because it
+ * checks the reboot PIN. Services command band (B062).
  */
-int kfsw_golden_install(void);
-
-/**
- * @brief Install Golden at zero budget; MCUboot revert takes priority (-EBUSY).
- *
- * @param outcome Filled with the decision. Must not be NULL.
- * @retval 0 on success, a negative errno when the decision could not be made.
- */
-int kfsw_golden_check(enum kfsw_golden_outcome *outcome);
+#define KFSW_COMMAND_ID_GOLDEN_ENTER 24U
 
 /** @} */
-
-#ifdef __cplusplus
-}
-#endif
-
 #endif

@@ -9,6 +9,7 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
 
+#include <kfsw/platform/time.h>
 #include <kfsw/services/event.h>
 #include <kfsw/services/fwu.h>
 #include <kfsw/services/log.h>
@@ -225,8 +226,9 @@ static int sweep_one(enum kfsw_scrub_region id)
 			if (scrub_state.mismatches < UINT32_MAX) {
 				scrub_state.mismatches++;
 			}
-			kfsw_log_error("Scrub: %s no longer matches its reference (%08x)",
-				       region->name, measured);
+			kfsw_log_write_evidence(KFSW_LOG_MODULE, 3U, KFSW_LOG_FAULT,
+						"Scrub: %s no longer matches its reference (%08x)",
+						region->name, measured);
 #if CONFIG_KFSW_EVENT
 			{
 				uint8_t payload[5];
@@ -267,7 +269,7 @@ int kfsw_scrub_sweep(void)
 	if (scrub_state.sweeps < UINT32_MAX) {
 		scrub_state.sweeps++;
 	}
-	scrub_state.last_sweep_ms = (uint32_t)k_uptime_get_32();
+	scrub_state.last_sweep_ms = (uint32_t)kfsw_time_monotonic_ms();
 	k_mutex_unlock(&scrub_lock);
 	return swept;
 }
@@ -358,14 +360,15 @@ int kfsw_scrub_stop(void)
 	return 0;
 }
 
-void kfsw_scrub_get_status(struct kfsw_scrub_status *status)
+int kfsw_scrub_get_status(struct kfsw_scrub_status *status)
 {
 	if (status == NULL) {
-		return;
+		return -EINVAL;
 	}
 	k_mutex_lock(&scrub_lock, K_FOREVER);
 	*status = scrub_state;
 	k_mutex_unlock(&scrub_lock);
+	return 0;
 }
 
 int kfsw_scrub_get_result(enum kfsw_scrub_region region, struct kfsw_scrub_result *result)

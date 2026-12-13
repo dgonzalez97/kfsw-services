@@ -2,6 +2,7 @@
 #define KFSW_SERVICES_PARAMETER_INTERNAL_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <kfsw/services/parameter.h>
@@ -38,6 +39,12 @@ void kfsw_param_write_data_entry(const struct kfsw_param_entry *entry, const uin
 				 size_t size);
 int kfsw_param_write_default(const struct kfsw_param_entry *entry);
 void kfsw_param_value_accepted(uint16_t id);
+/**
+ * Report whether a persistent value was accepted since the last call, and clear
+ * the report. The CSP server calls it after releasing the table lock, so remote
+ * writes are saved by the same autosave policy as local ones.
+ */
+bool kfsw_param_take_persistent_accepted(void);
 void kfsw_param_sample_all(void);
 void kfsw_param_count_save(void);
 void kfsw_param_count_load_failure(void);

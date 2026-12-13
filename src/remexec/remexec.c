@@ -8,6 +8,8 @@
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/util.h>
 
+#include <kfsw/platform/time.h>
+
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_REMEXEC
 #include <kfsw/services/log.h>
 #include <kfsw/services/remexec.h>
@@ -297,11 +299,13 @@ bool kfsw_remexec_is_initialized(void)
 	return service.initialized;
 }
 
-void kfsw_remexec_get_stats(struct kfsw_remexec_stats *stats)
+int kfsw_remexec_get_stats(struct kfsw_remexec_stats *stats)
 {
-	if (stats != NULL) {
-		*stats = service.stats;
+	if (stats == NULL) {
+		return -EINVAL;
 	}
+	*stats = service.stats;
+	return 0;
 }
 
 const char *kfsw_remexec_last_refusal(void)
@@ -427,9 +431,9 @@ void kfsw_remexec_run_local(const char *line, struct kfsw_remexec_reply *reply)
 	(void)strncpy(service.last_command, line, sizeof(service.last_command) - 1U);
 	service.last_command[sizeof(service.last_command) - 1U] = '\0';
 	service.stats.running = true;
-	started = k_uptime_get();
+	started = (int64_t)kfsw_time_monotonic_ms();
 	handler_result = shell_execute_cmd(&remexec_shell, line);
-	elapsed = k_uptime_get() - started;
+	elapsed = (int64_t)kfsw_time_monotonic_ms() - started;
 	service.stats.running = false;
 	service.stats.last_result = (int32_t)handler_result;
 	service.stats.last_duration_ms = (uint32_t)elapsed;

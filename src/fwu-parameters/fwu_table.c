@@ -18,6 +18,7 @@ static uint32_t fwu_actual_crc32;
 static uint32_t fwu_started;
 static uint32_t fwu_completed;
 static uint32_t fwu_failed;
+static uint32_t fwu_budget_refill_failed;
 static uint8_t fwu_state;
 static uint8_t fwu_swap_scheduled;
 static uint8_t fwu_target_bound;
@@ -36,6 +37,7 @@ static void sample_status(void)
 	fwu_started = status.started;
 	fwu_completed = status.completed;
 	fwu_failed = status.failed;
+	fwu_budget_refill_failed = status.budget_refill_failed;
 	fwu_state = status.state;
 	fwu_swap_scheduled = status.swap_scheduled ? 1U : 0U;
 	fwu_target_bound = status.target_bound ? 1U : 0U;
@@ -55,6 +57,7 @@ FWU_SAMPLE(actual_crc32, uint32_t)
 FWU_SAMPLE(started, uint32_t)
 FWU_SAMPLE(completed, uint32_t)
 FWU_SAMPLE(failed, uint32_t)
+FWU_SAMPLE(budget_refill_failed, uint32_t)
 FWU_SAMPLE(state, uint8_t)
 FWU_SAMPLE(swap_scheduled, uint8_t)
 FWU_SAMPLE(target_bound, uint8_t)
@@ -93,6 +96,21 @@ static void apply_lite_retries(const union kfsw_param_scalar *value)
 {
 	(void)kfsw_fwu_lite_set_retries(value->u8);
 }
+#endif
+
+#if CONFIG_KFSW_GOLDEN_UPDATE
+static struct kfsw_golden_update_status golden;
+#define GOLDEN_SAMPLE(field, type)                                                                 \
+	static void sample_golden_##field(void *value)                                             \
+	{                                                                                          \
+		kfsw_golden_update_get_status(&golden);                                            \
+		*(type *)value = golden.field;                                                     \
+	}
+GOLDEN_SAMPLE(attempts, uint32_t)
+GOLDEN_SAMPLE(completed, uint32_t)
+GOLDEN_SAMPLE(failed, uint32_t)
+GOLDEN_SAMPLE(result, int32_t)
+GOLDEN_SAMPLE(state, uint8_t)
 #endif
 
 static const struct kfsw_param_definition fwu_param_definitions[] = {
@@ -226,6 +244,62 @@ static const struct kfsw_param_definition fwu_param_definitions[] = {
 		.default_value = {.u16 = CONFIG_KFSW_FWU_LITE_BLOCK_SIZE},
 	},
 #endif
+#if CONFIG_KFSW_GOLDEN_UPDATE
+	{
+		.offset = 0x28U,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_attempts",
+		.description = "Golden replacement requests since boot",
+		.value = &golden.attempts,
+		.sample = sample_golden_attempts,
+	},
+	{
+		.offset = 0x2cU,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_completed",
+		.description = "Golden replacements completed since boot",
+		.value = &golden.completed,
+		.sample = sample_golden_completed,
+	},
+	{
+		.offset = 0x30U,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_failed",
+		.description = "Golden replacements failed or refused since boot",
+		.value = &golden.failed,
+		.sample = sample_golden_failed,
+	},
+	{
+		.offset = 0x34U,
+		.type = KFSW_PARAM_I32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_result",
+		.description = "Last Golden replacement result; negative errno",
+		.value = &golden.result,
+		.sample = sample_golden_result,
+	},
+	{
+		.offset = 0x38U,
+		.type = KFSW_PARAM_U8,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "golden_update_state",
+		.description = "Golden: 0 idle, 1 accepted, 2 completed, 3 failed",
+		.value = &golden.state,
+		.sample = sample_golden_state,
+	},
+#endif
+	{
+		.offset = 0x3cU,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "fwu_budget_refill_failed",
+		.description = "Boot budget refills that failed after install",
+		.value = &fwu_budget_refill_failed,
+		.sample = sample_budget_refill_failed,
+	},
 };
 
 KFSW_PARAM_TABLE_FITS_THE_LINK(fwu_param_definitions);

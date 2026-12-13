@@ -7,8 +7,16 @@
 #define KFSW_JOURNAL_HEADER_SIZE 16U
 #define KFSW_JOURNAL_RECORD_SIZE 72U
 
+#define KFSW_JOURNAL_TOTAL_CAPACITY                                                                \
+	(CONFIG_KFSW_JOURNAL_CAPACITY + 2 + CONFIG_KFSW_JOURNAL_EVIDENCE_DEPTH)
+
 struct kfsw_journal_store {
-	uint64_t sequences[CONFIG_KFSW_JOURNAL_CAPACITY];
+	uint64_t sequences[KFSW_JOURNAL_TOTAL_CAPACITY];
+	uint8_t classes[KFSW_JOURNAL_TOTAL_CAPACITY];
+	uint64_t replacement_sequence;
+	uint8_t replacement_class;
+	uint32_t overwritten;
+	uint32_t protected_overwritten;
 	uint64_t next_sequence;
 	uint64_t highest_boot;
 	uint16_t held;

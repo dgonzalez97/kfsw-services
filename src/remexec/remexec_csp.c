@@ -119,7 +119,7 @@ int kfsw_remexec_server_start(void)
 	if (atomic_get(&server_started) != 0) {
 		return 0;
 	}
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (!csp_info.initialized || !csp_info.router_running) {
 		return -EACCES;
 	}
@@ -194,7 +194,7 @@ static int request(uint16_t node, enum kfsw_remexec_opcode opcode, const char *t
 	if ((reply == NULL) || (node == 0U) || (node >= KFSW_CSP_BROADCAST_ADDRESS)) {
 		return -EINVAL;
 	}
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	/* The capture shell cannot be driven from the shell that asked, so a
 	 * request addressed to this node is refused rather than deadlocked.
 	 */

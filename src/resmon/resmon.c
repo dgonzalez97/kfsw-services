@@ -146,8 +146,10 @@ int kfsw_resmon_sample(void)
 	k_mutex_unlock(&resmon_lock);
 
 	if (crossed) {
-		kfsw_log_warning("Resource monitor: %s is at %u%% of its stack, %u bytes left",
-				 name, sweep.used_percent, sweep.unused_bytes);
+		kfsw_log_write_evidence(
+			KFSW_LOG_MODULE, 2U, KFSW_LOG_FAULT,
+			"Resource monitor: %s is at %u%% of its stack, %u bytes left", name,
+			sweep.used_percent, sweep.unused_bytes);
 #if CONFIG_KFSW_EVENT
 		{
 			uint8_t payload[5];
@@ -208,15 +210,16 @@ int kfsw_resmon_stop(void)
 	return 0;
 }
 
-void kfsw_resmon_get_status(struct kfsw_resmon_status *status)
+int kfsw_resmon_get_status(struct kfsw_resmon_status *status)
 {
 	if (status == NULL) {
-		return;
+		return -EINVAL;
 	}
 
 	k_mutex_lock(&resmon_lock, K_FOREVER);
 	*status = resmon_state;
 	k_mutex_unlock(&resmon_lock);
+	return 0;
 }
 
 int kfsw_resmon_set_alert_percent(uint32_t percent)

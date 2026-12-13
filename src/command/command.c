@@ -152,6 +152,7 @@ static void describe(const struct kfsw_command_definition *definition,
 	info->name = definition->name;
 	info->help = definition->help;
 	info->flags = definition->flags;
+	info->authority = definition->authority;
 	info->arg_count = definition->arg_count;
 	info->arg_types = definition->arg_types;
 }
@@ -277,7 +278,7 @@ static void record_outcome(uint16_t event_id, uint16_t command_id,
 		(void)atomic_inc(&command_unknown);
 	} else if (status == KFSW_COMMAND_DENIED) {
 		(void)atomic_inc(&command_rejected);
-	} else if (status != KFSW_COMMAND_OK) {
+	} else if (status != KFSW_COMMAND_OK && status != KFSW_COMMAND_ACCEPTED) {
 		(void)atomic_inc(&command_failed);
 	}
 
@@ -288,8 +289,10 @@ static void record_outcome(uint16_t event_id, uint16_t command_id,
 	sys_put_be16(source->node, &payload[2]);
 	payload[4] = (uint8_t)status;
 	kfsw_event_emit(KFSW_EVENT_SOURCE_COMMAND, event_id,
-			(status == KFSW_COMMAND_OK) ? KFSW_EVENT_INFO : KFSW_EVENT_WARNING, payload,
-			sizeof(payload));
+			(status == KFSW_COMMAND_OK || status == KFSW_COMMAND_ACCEPTED)
+				? KFSW_EVENT_INFO
+				: KFSW_EVENT_WARNING,
+			payload, sizeof(payload));
 #else
 	ARG_UNUSED(event_id);
 	ARG_UNUSED(command_id);
@@ -397,6 +400,13 @@ static int dispatch(const struct kfsw_command_definition *definition,
 		record_outcome(KFSW_EVENT_COMMAND_UNKNOWN, 0U, source, result->status);
 		return -ENOENT;
 	}
+	if ((definition->flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) != 0U &&
+	    kfsw_authority_check(definition->authority, definition->id, source) != 0) {
+		result->status = KFSW_COMMAND_DENIED;
+		strcpy(result->detail, "ingress authority refused");
+		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
+		return -EACCES;
+	}
 	result->status = check_arguments(definition, args, arg_count);
 	if (result->status != KFSW_COMMAND_OK) {
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
@@ -452,6 +462,16 @@ int kfsw_command_invoke_id(uint16_t id, const struct kfsw_command_arg *args, siz
 	}
 	return dispatch(find_by_id(id), args, arg_count, (source != NULL) ? source : &local,
 			result);
+}
+
+bool kfsw_command_is_irreversible(uint16_t id, struct kfsw_command_info *info)
+{
+	const struct kfsw_command_definition *definition = find_by_id(id);
+	if (definition == NULL || (definition->flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) == 0U) {
+		return false;
+	}
+	describe(definition, info);
+	return true;
 }
 
 int kfsw_command_lookup_id(const char *name, uint16_t *id)
@@ -542,6 +562,10 @@ void kfsw_command_set_echo(bool enabled)
 const char *kfsw_command_status_name(enum kfsw_command_status status)
 {
 	switch (status) {
+	case KFSW_COMMAND_ACCEPTED:
+		return "accepted";
+	case KFSW_COMMAND_OUTCOME_UNKNOWN:
+		return "outcome-unknown";
 	case KFSW_COMMAND_OK:
 		return "ok";
 	case KFSW_COMMAND_UNKNOWN:

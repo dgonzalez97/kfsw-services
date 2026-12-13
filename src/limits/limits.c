@@ -629,9 +629,10 @@ static bool release(const struct kfsw_limits_rule *rule)
 	state.last_fired_ms = (uint32_t)MIN(kfsw_time_monotonic_ms(), (uint64_t)UINT32_MAX);
 	k_mutex_unlock(&state_lock);
 
-	kfsw_log_warning("Limits: rule %u fired, %s %s %s, releasing '%s' on node %u", rule->index,
-			 rule->parameter, kfsw_limits_cmp_text(rule->cmp), rule->bound_text,
-			 rule->action, rule->node);
+	kfsw_log_write_evidence(KFSW_LOG_MODULE, 2U, KFSW_LOG_FAULT,
+				"Limits: rule %u fired, %s %s %s, releasing '%s' on node %u",
+				rule->index, rule->parameter, kfsw_limits_cmp_text(rule->cmp),
+				rule->bound_text, rule->action, rule->node);
 	payload[0] = rule->index;
 	sys_put_be16(rule->node, &payload[1]);
 	kfsw_event_emit(KFSW_EVENT_SOURCE_LIMITS, KFSW_EVENT_LIMITS_FIRED, KFSW_EVENT_WARNING,
@@ -757,12 +758,12 @@ static size_t evaluate_remote(void)
 	uint32_t interval = kfsw_limits_interval_ms;
 	uint32_t budget = (interval == 0U) ? LIMITS_REMOTE_BUDGET_MS
 					   : MIN(interval / 2U, LIMITS_REMOTE_BUDGET_MS);
-	int64_t deadline = k_uptime_get() + budget;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + budget;
 	size_t evaluated = 0U;
 	size_t groups;
 
 	while ((groups = pending_groups()) != 0U) {
-		int64_t now = k_uptime_get();
+		int64_t now = (int64_t)kfsw_time_monotonic_ms();
 		int64_t left = deadline - now;
 		size_t first = remote_resume;
 		size_t count = 0U;
@@ -921,14 +922,15 @@ int kfsw_limits_init(void)
 	return result;
 }
 
-void kfsw_limits_get_status(struct kfsw_limits_status *status)
+int kfsw_limits_get_status(struct kfsw_limits_status *status)
 {
 	if (status == NULL) {
-		return;
+		return -EINVAL;
 	}
 	k_mutex_lock(&state_lock, K_FOREVER);
 	*status = state;
 	k_mutex_unlock(&state_lock);
+	return 0;
 }
 
 void kfsw_limits_visit_rules(kfsw_limits_visitor_t visitor, void *context)

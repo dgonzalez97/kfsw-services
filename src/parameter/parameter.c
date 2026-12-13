@@ -8,6 +8,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 
+#include <kfsw/platform/time.h>
+
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_PARAM
 #include <kfsw/services/log.h>
 #include <kfsw/services/parameter.h>
@@ -36,6 +38,23 @@ static bool name_is_within_limit(const char *name)
 		}
 	}
 	return false;
+}
+
+static bool same_name(const char *first, const char *second)
+{
+	return (first != NULL) && (second != NULL) && (strcmp(first, second) == 0);
+}
+
+/* A name, current or former, answers for one parameter only. */
+static bool names_clash(const struct kfsw_param_entry *entry,
+			const struct kfsw_param_definition *definition)
+{
+	const char *former = entry->definition->former_name;
+
+	return same_name(entry->info.name, definition->name) ||
+	       same_name(former, definition->name) ||
+	       same_name(entry->info.name, definition->former_name) ||
+	       same_name(former, definition->former_name);
 }
 
 static size_t scalar_size(enum kfsw_param_type type)
@@ -242,7 +261,7 @@ void kfsw_param_table_lock(void)
 
 int kfsw_param_table_lock_until(int64_t deadline)
 {
-	int64_t remaining = deadline - k_uptime_get();
+	int64_t remaining = deadline - (int64_t)kfsw_time_monotonic_ms();
 
 	return remaining <= 0 ? -ETIMEDOUT : k_mutex_lock(&kfsw_param_lock, K_MSEC(remaining));
 }
@@ -294,6 +313,14 @@ const struct kfsw_param_entry *kfsw_param_find_name(const char *name)
 
 	for (size_t index = 0U; index < parameter_count; index++) {
 		if (strcmp(parameter_table[index].info.name, name) == 0) {
+			return &parameter_table[index];
+		}
+	}
+	/* A renamed parameter still answers to the name it had. */
+	for (size_t index = 0U; index < parameter_count; index++) {
+		const char *former = parameter_table[index].definition->former_name;
+
+		if ((former != NULL) && (strcmp(former, name) == 0)) {
 			return &parameter_table[index];
 		}
 	}
@@ -487,6 +514,9 @@ static void notify_changed(const struct kfsw_param_entry *entry,
 	}
 }
 
+/* Set under the table lock by a remote acceptance, taken after the lock is released. */
+static atomic_t persistent_accepted;
+
 void kfsw_param_value_accepted(uint16_t id)
 {
 	const struct kfsw_param_entry *entry = kfsw_param_find_id(id);
@@ -494,7 +524,15 @@ void kfsw_param_value_accepted(uint16_t id)
 
 	if (entry != NULL && kfsw_param_read_stored_entry(entry, &value) == 0) {
 		notify_changed(entry, &value);
+		if ((entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) {
+			atomic_set(&persistent_accepted, 1);
+		}
 	}
+}
+
+bool kfsw_param_take_persistent_accepted(void)
+{
+	return atomic_set(&persistent_accepted, 0) != 0;
 }
 
 static struct kfsw_param_table_info *find_table(uint8_t id)
@@ -624,6 +662,11 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 			       KFSW_PARAM_NAME_MAX);
 		return -ENAMETOOLONG;
 	}
+	if ((definition->former_name != NULL) && !name_is_within_limit(definition->former_name)) {
+		kfsw_log_error("PARAM: former name of %s is longer than %u characters",
+			       definition->name, KFSW_PARAM_NAME_MAX);
+		return -ENAMETOOLONG;
+	}
 	if (parameter_count >= KFSW_PARAM_MAX_DEFINITIONS) {
 		kfsw_log_error("PARAM: no room for %s; the table holds %u", definition->name,
 			       (unsigned int)KFSW_PARAM_MAX_DEFINITIONS);
@@ -685,7 +728,7 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 				       definition->offset, entry->info.name);
 			return -EEXIST;
 		}
-		if (strcmp(entry->info.name, definition->name) == 0) {
+		if (names_clash(entry, definition)) {
 			kfsw_log_error("PARAM: name '%s' is already registered", definition->name);
 			return -EEXIST;
 		}

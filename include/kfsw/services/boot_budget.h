@@ -7,7 +7,7 @@
  * @{
  */
 
-#include <stdbool.h>
+#include <kfsw/platform/boot_choice.h>
 #include <stdint.h>
 
 /** Read the early flash budget; UINT8_MAX means unavailable. */
@@ -20,12 +20,8 @@ int kfsw_boot_budget_set_max(uint8_t maximum);
 int kfsw_boot_budget_refill(void);
 /** Refill after a stable run. Writes only when an attempt has been spent. */
 int kfsw_boot_budget_mark_stable(void);
-/** Consume one early startup. Commanded must already be backed by reset evidence. */
-int kfsw_boot_budget_start(bool commanded);
-/** Whether the last startup found the budget already empty and owes Golden. */
-bool kfsw_boot_budget_spent(void);
-/** Whether the reset mask and CRC-validated retained note justify an exemption. */
-bool kfsw_boot_budget_commanded(uint32_t cause, bool valid_commanded_note);
+/** Read cached MCUboot evidence; UINT8_MAX/UINT16_MAX mean unavailable. */
+void kfsw_boot_budget_get_entry(struct kfsw_boot_entry *entry);
 
 /** @} */
 

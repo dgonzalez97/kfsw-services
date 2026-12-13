@@ -23,7 +23,7 @@ static void sample_state(void)
 {
 	struct kfsw_scrub_status status;
 
-	kfsw_scrub_get_status(&status);
+	(void)kfsw_scrub_get_status(&status);
 	scrub_sweeps = status.sweeps;
 	scrub_mismatches = status.mismatches;
 	scrub_last_ms = status.last_sweep_ms;

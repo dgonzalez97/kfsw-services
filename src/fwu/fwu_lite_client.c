@@ -4,7 +4,10 @@
 #include <csp/csp.h>
 #include <kfsw/comms/csp.h>
 #include <kfsw/platform/storage.h>
+#include <kfsw/platform/time.h>
 #include <kfsw/services/fwu_lite.h>
+#define KFSW_LOG_MODULE KFSW_LOG_MODULE_FWU
+#include <kfsw/services/log.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
@@ -25,6 +28,7 @@ static int next_request(struct kfsw_fwu_lite_message *request, uint8_t opcode,
 			const struct kfsw_fwu_handle *handle)
 {
 	atomic_val_t previous;
+	uint32_t next;
 
 	/* Saturate rather than reusing a request identity during this boot. */
 	do {
@@ -32,7 +36,8 @@ static int next_request(struct kfsw_fwu_lite_message *request, uint8_t opcode,
 		if ((uint32_t)previous == UINT32_MAX) {
 			return -EOVERFLOW;
 		}
-	} while (!atomic_cas(&request_sequence, previous, (atomic_val_t)((uint32_t)previous + 1U)));
+		next = (uint32_t)previous + 1U;
+	} while (!atomic_cas(&request_sequence, previous, (atomic_val_t)next));
 	*request = (struct kfsw_fwu_lite_message){.version = KFSW_FWU_LITE_VERSION,
 						  .direction = KFSW_FWU_LITE_REQUEST,
 						  .opcode = opcode,
@@ -47,6 +52,8 @@ static int next_request(struct kfsw_fwu_lite_message *request, uint8_t opcode,
 static int remote_error(uint8_t status)
 {
 	switch (status) {
+	case KFSW_FWU_LITE_STATUS_OUTCOME_UNKNOWN:
+		return -EINPROGRESS;
 	case KFSW_FWU_LITE_STATUS_OK:
 		return 0;
 	case KFSW_FWU_LITE_STATUS_NOT_FOUND:
@@ -91,7 +98,8 @@ static bool correlated(const struct kfsw_fwu_lite_message *request,
 	    status->aborted != (request->opcode == KFSW_FWU_LITE_OP_ABORT)) {
 		return false;
 	}
-	if (((status->state == KFSW_FWU_VERIFIED || status->state == KFSW_FWU_READY) &&
+	if (((status->state == KFSW_FWU_VERIFIED || status->state == KFSW_FWU_READY ||
+	      status->state == KFSW_FWU_GOLDEN_READY) &&
 	     (status->received != status->image.size || status->committed != status->image.size ||
 	      status->actual_crc32 != status->image.crc32)) ||
 	    (status->swap_scheduled && status->state != KFSW_FWU_READY) ||
@@ -115,13 +123,16 @@ static bool correlated(const struct kfsw_fwu_lite_message *request,
 	if (request->opcode == KFSW_FWU_LITE_OP_START_FLASHING && status->state != KFSW_FWU_READY) {
 		return false;
 	}
+	if (request->opcode == KFSW_FWU_LITE_OP_GOLDEN && status->state != KFSW_FWU_GOLDEN_READY) {
+		return false;
+	}
 	return true;
 }
 
 static csp_packet_t *read_before_deadline(csp_conn_t *connection, int64_t deadline)
 {
 	for (;;) {
-		int64_t remaining = deadline - k_uptime_get();
+		int64_t remaining = deadline - (int64_t)kfsw_time_monotonic_ms();
 		csp_packet_t *packet;
 
 		if (remaining <= 0) {
@@ -142,7 +153,7 @@ static int exchange(csp_conn_t *connection, const struct kfsw_fwu_lite_message *
 		    uint32_t accepted, uint32_t crc)
 {
 	csp_packet_t *packet = csp_buffer_get(0);
-	int64_t deadline = k_uptime_get() + kfsw_fwu_lite_get_timeout_ms();
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + kfsw_fwu_lite_get_timeout_ms();
 	size_t encoded;
 	bool incompatible = false;
 	int result;
@@ -166,7 +177,7 @@ static int exchange(csp_conn_t *connection, const struct kfsw_fwu_lite_message *
 		if (packet == NULL) {
 			break;
 		}
-		if (k_uptime_get() >= deadline) {
+		if ((int64_t)kfsw_time_monotonic_ms() >= deadline) {
 			csp_buffer_free(packet);
 			break;
 		}
@@ -183,7 +194,7 @@ static int exchange(csp_conn_t *connection, const struct kfsw_fwu_lite_message *
 			result = remote_error(reply.status);
 		}
 		csp_buffer_free(packet);
-		if (k_uptime_get() >= deadline) {
+		if ((int64_t)kfsw_time_monotonic_ms() >= deadline) {
 			break;
 		}
 		if (match) {
@@ -200,6 +211,16 @@ static int retry(csp_conn_t *connection, const struct kfsw_fwu_lite_message *req
 {
 	for (unsigned int attempt = 0U;; attempt++) {
 		int result = exchange(connection, request, status, image, accepted, crc);
+		if ((request->opcode == KFSW_FWU_LITE_OP_START_FLASHING ||
+		     request->opcode == KFSW_FWU_LITE_OP_GOLDEN) &&
+		    (result == -ETIMEDOUT || result == -EPROTONOSUPPORT ||
+		     result == -EINPROGRESS)) {
+			kfsw_log_warning(
+				"Activation outcome-unknown request %u transfer %u generation "
+				"%u; do not retry",
+				request->request_id, request->transfer_id, request->generation);
+			return -EINPROGRESS;
+		}
 		if (result != -ETIMEDOUT || attempt >= kfsw_fwu_lite_get_retries()) {
 			return result;
 		}
@@ -255,6 +276,12 @@ int kfsw_fwu_lite_remote_activate(uint16_t node, const struct kfsw_fwu_handle *h
 				  struct kfsw_fwu_status *status)
 {
 	return control(node, KFSW_FWU_LITE_OP_START_FLASHING, handle, status);
+}
+
+int kfsw_fwu_lite_remote_golden(uint16_t node, const struct kfsw_fwu_handle *handle,
+				struct kfsw_fwu_status *status)
+{
+	return control(node, KFSW_FWU_LITE_OP_GOLDEN, handle, status);
 }
 
 int kfsw_fwu_lite_remote_abort(uint16_t node, const struct kfsw_fwu_handle *handle,

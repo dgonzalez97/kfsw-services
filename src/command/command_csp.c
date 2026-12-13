@@ -2,10 +2,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
+
+#include <kfsw/platform/time.h>
 
 #include <csp/csp.h>
 #include <csp/csp_buffer.h>
@@ -83,6 +86,8 @@ static void serve_request(csp_conn_t *connection, uint16_t source_node)
 		return;
 	}
 
+	source.interface = kfsw_csp_packet_ingress(packet);
+	source.authenticated = (packet->id.flags & CSP_FHMAC) != 0U;
 	memset(&result, 0, sizeof(result));
 	if (kfsw_command_protocol_decode(packet->data, packet->length, &request) != 0) {
 		result.status = KFSW_COMMAND_INVALID_ARGUMENT;
@@ -99,8 +104,8 @@ static void serve_request(csp_conn_t *connection, uint16_t source_node)
 		if (request.opcode == KFSW_COMMAND_OP_PREPARE) {
 			(void)kfsw_command_retry_random(&fresh);
 		}
-		kfsw_command_retry_dispatch(&retry_cache, source_node, &request, fresh,
-					    k_uptime_get(), &token, &result);
+		kfsw_command_retry_dispatch(&retry_cache, &source, &request, fresh,
+					    (int64_t)kfsw_time_monotonic_ms(), &token, &result);
 #else
 		result.status = KFSW_COMMAND_UNAVAILABLE;
 #endif
@@ -166,7 +171,7 @@ int kfsw_command_server_start(void)
 	if (atomic_get(&server_started) != 0) {
 		return 0;
 	}
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (!csp_info.initialized || !csp_info.router_running) {
 		return -EACCES;
 	}
@@ -216,7 +221,7 @@ static int receive_result(csp_conn_t *connection, const struct kfsw_command_mess
 	if ((response.version != version) || (response.opcode != opcode) ||
 	    (response.command_id != request->command_id) ||
 	    (response.request_id != request->request_id) || (response.arg_count != 0U) ||
-	    (response.status > KFSW_COMMAND_UNAVAILABLE) ||
+	    (response.status > KFSW_COMMAND_OUTCOME_UNKNOWN) ||
 	    ((version == 2U) &&
 	     ((response.token == 0U) || ((request->opcode == KFSW_COMMAND_OP_EXECUTE) &&
 					 (response.token != request->token))))) {
@@ -235,7 +240,7 @@ static int receive_result(csp_conn_t *connection, const struct kfsw_command_mess
 
 static int exchange(uint16_t node, const struct kfsw_command_message *request,
 		    const uint8_t *buffer, size_t size, uint64_t *token,
-		    struct kfsw_command_result *result)
+		    struct kfsw_command_result *result, bool *execution_sent)
 {
 	csp_conn_t *connection = csp_connect(CSP_PRIO_NORM, node, CONFIG_KFSW_COMMAND_CSP_PORT,
 					     kfsw_command_get_timeout_ms(),
@@ -254,6 +259,9 @@ static int exchange(uint16_t node, const struct kfsw_command_message *request,
 	memcpy(packet->data, buffer, size);
 	packet->length = size;
 	csp_send(connection, packet);
+	if (request->opcode != KFSW_COMMAND_OP_PREPARE) {
+		*execution_sent = true;
+	}
 	outcome = receive_result(connection, request, token, result);
 	(void)csp_close(connection);
 	return outcome;
@@ -270,12 +278,15 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 	uint64_t token = 0U;
 	size_t encoded_size;
 	int outcome;
+	struct kfsw_command_info info;
+	bool irreversible = false;
+	bool execution_sent = false;
 
 	if ((name == NULL) || (result == NULL) || (node == 0U) ||
 	    (node >= KFSW_CSP_BROADCAST_ADDRESS)) {
 		return -EINVAL;
 	}
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (node == csp_info.address) {
 		return kfsw_command_invoke(name, args, arg_count, result);
 	}
@@ -293,6 +304,7 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 	if (outcome != 0) {
 		goto done;
 	}
+	irreversible = kfsw_command_is_irreversible(request.command_id, &info);
 	request.request_id = ++next_request_id;
 	request.arg_count = (uint8_t)arg_count;
 	request.payload = payload;
@@ -314,8 +326,13 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 		if (outcome != 0) {
 			break;
 		}
-		for (unsigned int attempt = 0U; attempt < (retry ? 3U : 1U); attempt++) {
-			outcome = exchange(node, &request, buffer, encoded_size, &token, result);
+		unsigned int attempts =
+			(retry && !(irreversible && request.opcode == KFSW_COMMAND_OP_EXECUTE))
+				? 3U
+				: 1U;
+		for (unsigned int attempt = 0U; attempt < attempts; attempt++) {
+			outcome = exchange(node, &request, buffer, encoded_size, &token, result,
+					   &execution_sent);
 			if ((outcome != -ETIMEDOUT) && (outcome != -ECONNREFUSED)) {
 				break;
 			}
@@ -327,6 +344,16 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 		request.token = token;
 	}
 done:
+	result->request_id = request.request_id;
+	result->ticket = (request.version == 2U && request.opcode != KFSW_COMMAND_OP_PREPARE)
+				 ? request.token
+				 : 0U;
+	if (irreversible && outcome != 0 && execution_sent) {
+		result->status = KFSW_COMMAND_OUTCOME_UNKNOWN;
+		(void)snprintf(result->detail, sizeof(result->detail),
+			       "request=%u ticket=%016llx; reconcile, do not retry",
+			       request.request_id, (unsigned long long)request.token);
+	}
 	k_mutex_unlock(&command_client_lock);
 	return outcome;
 }

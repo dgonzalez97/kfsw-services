@@ -110,7 +110,7 @@ static void ground_wtd_reply(struct kfsw_command_result *result)
 	struct kfsw_gndwdt_status status;
 
 	/* Parameter samples use this same snapshot. */
-	kfsw_gndwdt_get_status(&status);
+	(void)kfsw_gndwdt_get_status(&status);
 	result->status = KFSW_COMMAND_OK;
 	(void)snprintf(result->detail, sizeof(result->detail),
 		       "ground_wtd_cnt=%u ground_wtd_timeout=%u", status.remaining_s,
@@ -207,7 +207,8 @@ int kfsw_gndwdt_evaluate(void)
 	restart_countdown();
 	k_mutex_unlock(&gndwdt_lock);
 
-	kfsw_log_error("Ground watchdog: no contact for %u s; resetting", allowed_s);
+	kfsw_log_write_evidence(KFSW_LOG_MODULE, 3U, KFSW_LOG_FAULT,
+				"Ground watchdog: no contact for %u s; resetting", allowed_s);
 #if CONFIG_KFSW_EVENT
 	{
 		uint8_t payload[4];
@@ -220,12 +221,12 @@ int kfsw_gndwdt_evaluate(void)
 	return -ETIMEDOUT;
 }
 
-void kfsw_gndwdt_get_status(struct kfsw_gndwdt_status *status)
+int kfsw_gndwdt_get_status(struct kfsw_gndwdt_status *status)
 {
 	uint64_t elapsed_ms;
 
 	if (status == NULL) {
-		return;
+		return -EINVAL;
 	}
 
 	k_mutex_lock(&gndwdt_lock, K_FOREVER);
@@ -242,6 +243,7 @@ void kfsw_gndwdt_get_status(struct kfsw_gndwdt_status *status)
 	status->contacts = contacts;
 	status->last_node = last_node;
 	k_mutex_unlock(&gndwdt_lock);
+	return 0;
 }
 
 int kfsw_gndwdt_set_timeout_s(uint32_t value)

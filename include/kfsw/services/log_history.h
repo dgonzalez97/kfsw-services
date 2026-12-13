@@ -7,6 +7,7 @@
  */
 
 #include <stdbool.h>
+#include <kfsw/services/log.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -43,17 +44,25 @@ struct kfsw_log_encoded {
 	/** True for a cbprintf package, false for text that did not fit one. */
 	bool package;
 	uint16_t size;
+	uint8_t evidence;
 	uint8_t data[KFSW_LOG_ENCODED_SIZE] __aligned(8);
 };
 
-/** Sequence interval [first, end); an empty history has first == end. */
+/** Sparse snapshot: read sequences[0..count), ordered oldest first. */
 struct kfsw_log_history_window {
 	uint64_t first;
 	uint64_t end;
 	uint64_t overwritten;
+	uint32_t protected_overwritten;
+	uint16_t count;
+	uint64_t sequences[KFSW_LOG_HISTORY_MAX_READ];
 };
 
-/** Snapshot the bounds of the newest count records, without consuming them. */
+/**
+ * Snapshot retained identities without consuming them. At MAX_READ, include
+ * protected records first, then fill with the newest ordinary records. Smaller
+ * requests select the newest records. Missing snapshot identities mean a changed read.
+ */
 int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *window);
 
 /**

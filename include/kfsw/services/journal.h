@@ -18,11 +18,18 @@ struct kfsw_journal_record {
 	struct kfsw_event_record event;
 };
 
-/** Journal status; counters describe this process and may wrap. */
+/** Journal status; counters saturate and describe this process (corrupt describes the last scan).
+ */
 struct kfsw_journal_stats {
 	uint16_t held;
 	uint16_t queued;
 	uint32_t dropped;
+	uint32_t invalid;
+	uint32_t filtered;
+	uint32_t refused;
+	uint32_t protected_refused;
+	uint32_t overwritten;
+	uint32_t protected_overwritten;
 	uint32_t errors;
 	uint32_t corrupt;
 	int last_error;
@@ -41,8 +48,8 @@ int kfsw_journal_flush(void);
 /** Read a committed record by age, newest first. No records are consumed. */
 int kfsw_journal_get(uint16_t age, struct kfsw_journal_record *record);
 
-/** Copy the current status. */
-void kfsw_journal_get_stats(struct kfsw_journal_stats *stats);
+/** Copy the current status. Returns 0, or -EINVAL when @p stats is NULL. */
+int kfsw_journal_get_stats(struct kfsw_journal_stats *stats);
 
 /** @} */
 

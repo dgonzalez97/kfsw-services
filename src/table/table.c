@@ -407,8 +407,9 @@ out:
 			      local.entries);
 		report_event(KFSW_EVENT_TABLE_LOADED, local.table, local.entries);
 	} else {
-		kfsw_log_warning("Table file '%s' refused at entry %u (%d)", path,
-				 local.failed_entry, local.reason);
+		kfsw_log_write_evidence(KFSW_LOG_MODULE, 2U, KFSW_LOG_FAULT,
+					"Table file '%s' refused at entry %u (%d)", path,
+					local.failed_entry, local.reason);
 		report_event(KFSW_EVENT_TABLE_REJECTED, local.table, local.entries);
 	}
 	if (report != NULL) {
@@ -469,7 +470,8 @@ out:
 		kfsw_log_warning("Table %u undo refused: %d", table, result);
 		return result;
 	}
-	kfsw_log_info("Table %u reverted, %u values put back", table, restored);
+	kfsw_log_write_evidence(KFSW_LOG_MODULE, 1U, KFSW_LOG_FAULT,
+				"Table %u reverted, %u values put back", table, restored);
 	report_event(KFSW_EVENT_TABLE_REVERTED, table, restored);
 	return 0;
 }

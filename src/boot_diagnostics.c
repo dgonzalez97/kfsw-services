@@ -87,8 +87,12 @@ static int load_record(uint8_t *record)
 		}
 		offset += (size_t)count;
 	}
-	if ((result == 0) && (fs_read(&file, &extra, 1U) != 0)) {
-		result = -EBADMSG;
+	if (result == 0) {
+		ssize_t count = fs_read(&file, &extra, 1U);
+
+		if (count != 0) {
+			result = count < 0 ? (int)count : -EBADMSG;
+		}
 	}
 	int close_result = fs_close(&file);
 
@@ -144,6 +148,8 @@ int kfsw_boot_record_image(const uint8_t image[KFSW_BOOT_IMAGE_ID_SIZE], bool co
 	if (result == -ENOENT) {
 		memset(record, 0, sizeof(record));
 		memcpy(record, "KBT1", RECORD_MAGIC_SIZE);
+	} else if (result != 0) {
+		goto out;
 	}
 	if ((record[RECORD_TRIAL_OFFSET] != 0U) &&
 	    (memcmp(&record[RECORD_IMAGE_OFFSET], image, KFSW_BOOT_IMAGE_ID_SIZE) != 0)) {
@@ -184,7 +190,7 @@ out:
 	return result;
 }
 
-#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
+#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER && !CONFIG_KFSW_GOLDEN_IMAGE
 /* The signed image's SHA256 TLV identifies content even when versions repeat. */
 static int running_image_id(uint8_t *image)
 {
@@ -257,7 +263,7 @@ out:
 
 int kfsw_boot_diagnostics_start(void)
 {
-#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
+#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER && !CONFIG_KFSW_GOLDEN_IMAGE
 	uint8_t image[KFSW_BOOT_IMAGE_ID_SIZE];
 	int result = running_image_id(image);
 
@@ -279,17 +285,20 @@ int kfsw_boot_diagnostics_start(void)
 
 int kfsw_boot_confirm_image(void)
 {
-#if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
+#if CONFIG_KFSW_GOLDEN_IMAGE
+	return -ENOTSUP;
+#elif CONFIG_BOOTLOADER_MCUBOOT && CONFIG_MCUBOOT_IMG_MANAGER
 	int result = boot_write_img_confirmed();
 
 	if (result != 0) {
 		kfsw_log_error("Image confirmation failed: %d", result);
 		return result;
 	}
+
 	/* Re-read confirmation. The snapshot is bookkeeping and is retried at the
 	   next startup, so its failure is reported and not returned: the image is
-	   confirmed either way, and an image with no storage behind it, such as a
-	   recovery build, would otherwise always look like a failed confirmation. */
+	   confirmed either way, and an image with no storage behind it would otherwise
+	   always look like a failed confirmation. */
 	result = kfsw_boot_diagnostics_start();
 	if (result != 0) {
 		kfsw_log_error("Confirmed image but trial diagnostics save failed: %d", result);

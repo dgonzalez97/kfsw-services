@@ -7,6 +7,7 @@
  */
 
 #include <stdint.h>
+#include <kfsw/services/event_ids.h>
 #include <stdbool.h>
 
 #if CONFIG_KFSW_PARAM
@@ -62,18 +63,6 @@ int kfsw_boot_record_image(const uint8_t image[KFSW_BOOT_IMAGE_ID_SIZE], bool co
 
 /** Confirm the running image and update trial diagnostics. Never refill the budget. */
 int kfsw_boot_confirm_image(void);
-
-/**
- * Event IDs of the boot service. IDs are never reused.
- */
-enum kfsw_event_boot_id {
-	/** Startup finished. Payload: reset cause big-endian u32, then a byte
-	 *  that is non-zero when the cause could not be read. */
-	KFSW_EVENT_BOOT_READY = 1,
-	/** The previous run left a note. Payload: reason byte, then detail, uptime
-	 *  in milliseconds and boot count, each a big-endian u32. */
-	KFSW_EVENT_BOOT_LASTWORDS = 2,
-};
 
 /**
  * @brief Emit the boot and readiness markers.

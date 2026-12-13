@@ -22,7 +22,7 @@ static void sample_state(void)
 {
 	struct kfsw_limits_status status;
 
-	kfsw_limits_get_status(&status);
+	(void)kfsw_limits_get_status(&status);
 	limits_rules = status.rules;
 	limits_running = status.running ? 1U : 0U;
 	limits_last_index = status.last_fired_index;

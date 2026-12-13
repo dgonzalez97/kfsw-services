@@ -27,6 +27,11 @@
 BUILD_ASSERT(WIRE_BUFFER_SIZE + 5U + CSP_HMAC_LENGTH + 4U + 4U <= CSP_BUFFER_SIZE,
 	     "One block message must fit a CSP buffer; reduce KFSW_FWU_LITE_BLOCK_SIZE");
 
+#if CONFIG_KFSW_GOLDEN_UPDATE
+BUILD_ASSERT(CONFIG_KFSW_FWU_LITE_STACK_SIZE >= 6144,
+	     "Golden signature verification needs a 6144-byte server stack");
+#endif
+
 static K_THREAD_STACK_DEFINE(server_stack, CONFIG_KFSW_FWU_LITE_STACK_SIZE);
 static struct k_thread server_thread;
 static bool server_running;
@@ -48,8 +53,13 @@ static void serve_packet(csp_conn_t *connection, csp_packet_t *packet)
 		return;
 	}
 
-	(void)kfsw_fwu_lite_handle_peer((uint16_t)csp_conn_src(connection), &request, &reply,
-					receipt_data);
+	const struct kfsw_command_source source = {
+		.node = packet->id.src,
+		.via_csp = true,
+		.authenticated = (packet->id.flags & CSP_FHMAC) != 0U,
+		.interface = kfsw_csp_packet_ingress(packet),
+	};
+	(void)kfsw_fwu_lite_handle_source(&source, &request, &reply, receipt_data);
 
 	response = csp_buffer_get(0);
 	if (response == NULL) {
@@ -154,7 +164,7 @@ int kfsw_fwu_lite_server_start(void)
 		result = -EALREADY;
 		goto out;
 	}
-	kfsw_csp_get_info(&info);
+	(void)kfsw_csp_get_info(&info);
 	if (!info.initialized || !info.router_running) {
 		result = -EACCES;
 		goto out;

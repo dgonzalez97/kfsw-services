@@ -9,6 +9,8 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
 
+#include <kfsw/platform/time.h>
+
 #include <csp/csp.h>
 #include <csp/csp_id.h>
 
@@ -510,6 +512,17 @@ static void serve_values(csp_packet_t *packet)
 		csp_buffer_free(packet);
 	}
 	kfsw_param_table_unlock();
+#if CONFIG_KFSW_PARAM_PERSISTENCE
+	/* A remote write of a persistent value is saved like a local one: after the
+	   table lock is released, and only when autosave is on. */
+	if (kfsw_param_take_persistent_accepted() && kfsw_param_autosave_enabled()) {
+		int result = kfsw_param_persist_save();
+
+		if (result != 0) {
+			kfsw_log_warning("PARAM: remote write not saved: %d", result);
+		}
+	}
+#endif
 }
 
 static void param_server_callback(csp_packet_t *packet)
@@ -539,7 +552,7 @@ K_THREAD_DEFINE(kfsw_param_value_thread, CONFIG_KFSW_PARAM_VALUE_STACK_SIZE, val
 
 static uint32_t remaining_ms(int64_t deadline)
 {
-	return (uint32_t)CLAMP(deadline - k_uptime_get(), 0, UINT32_MAX);
+	return (uint32_t)CLAMP(deadline - (int64_t)kfsw_time_monotonic_ms(), 0, UINT32_MAX);
 }
 
 /* Table zero walks every parameter; any other walks that table alone. */
@@ -575,6 +588,23 @@ static const param_t *local_entry_by_name(const char *name)
 			continue;
 		}
 		if (strcmp(param->name, name) == 0) {
+			return param;
+		}
+	}
+	return NULL;
+}
+
+/* A renamed parameter, found by the name it had, among the same entries. */
+static const param_t *local_entry_by_former_name(const char *name)
+{
+	for (size_t i = 0; i < kfsw_param_entry_count(); i++) {
+		const param_t *param = &local_parameters[i];
+		const char *former = kfsw_param_entry_at(i)->definition->former_name;
+
+		if ((param->mask & PM_HIDDEN) != 0U) {
+			continue;
+		}
+		if ((former != NULL) && (strcmp(former, name) == 0)) {
 			return param;
 		}
 	}
@@ -626,7 +656,7 @@ static uint32_t list_fingerprint(uint8_t table)
 
 static void serve_list(csp_conn_t *connection)
 {
-	int64_t deadline = k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
 	uint16_t total;
 
 	for (uint16_t index = 0;; index++) {
@@ -741,6 +771,7 @@ static void serve_lookup(csp_conn_t *connection, const csp_packet_t *request)
 	char name[KFSW_PARAM_NAME_MAX + 1U];
 	size_t length = request->length - 1U;
 	const param_t *param;
+	bool former = false;
 	csp_packet_t *reply;
 
 	if ((length == 0U) || (length > KFSW_PARAM_NAME_MAX)) {
@@ -750,6 +781,10 @@ static void serve_lookup(csp_conn_t *connection, const csp_packet_t *request)
 	name[length] = '\0';
 
 	param = local_entry_by_name(name);
+	if (param == NULL) {
+		param = local_entry_by_former_name(name);
+		former = (param != NULL);
+	}
 	reply = csp_buffer_get(CSP_BUFFER_SIZE);
 	if (reply == NULL) {
 		return;
@@ -758,8 +793,17 @@ static void serve_lookup(csp_conn_t *connection, const csp_packet_t *request)
 	reply->data[1] = (param == NULL) ? KFSW_PARAM_LIST_END : KFSW_PARAM_LIST_ITEM;
 	reply->length = KFSW_PARAM_LIST_LOOKUP_HEADER;
 	if (param != NULL) {
-		reply->length +=
-			encode_descriptor(param, &reply->data[KFSW_PARAM_LIST_LOOKUP_HEADER]);
+		param_transfer3_t *wire =
+			(param_transfer3_t *)&reply->data[KFSW_PARAM_LIST_LOOKUP_HEADER];
+
+		reply->length += encode_descriptor(param, (uint8_t *)wire);
+		/* Answered under the name asked for, which the asking node checks;
+		 * the wire ID it then uses is the same either way.
+		 */
+		if (former) {
+			memset(wire->name, 0, sizeof(wire->name));
+			memcpy(wire->name, name, MIN(length, sizeof(wire->name) - 1U));
+		}
 	}
 	csp_send(connection, reply);
 }
@@ -824,7 +868,7 @@ static int server_start(void)
 		return -EINVAL;
 	}
 
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (!csp_info.initialized) {
 		return -EACCES;
 	}
@@ -873,7 +917,7 @@ static int validate_remote_node(uint16_t node)
 	struct kfsw_csp_info csp_info;
 	const unsigned int host_bits = csp_id_get_host_bits();
 
-	kfsw_csp_get_info(&csp_info);
+	(void)kfsw_csp_get_info(&csp_info);
 	if (!kfsw_param_is_initialized() || !csp_info.initialized || !csp_info.router_running) {
 		return -EACCES;
 	}
@@ -1120,7 +1164,7 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 
 int kfsw_param_remote_tables(uint16_t node, kfsw_param_table_visitor_t visitor, void *context)
 {
-	int64_t deadline = k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
 	uint8_t from = 0U;
 	int result = validate_remote_node(node);
 
@@ -1224,7 +1268,7 @@ int kfsw_param_remote_tables(uint16_t node, kfsw_param_table_visitor_t visitor, 
 
 int kfsw_param_remote_refresh(uint16_t node)
 {
-	int64_t deadline = k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
 	int result = k_mutex_lock(&kfsw_param_remote_lock, K_MSEC(remaining_ms(deadline)));
 
 	if (result != 0) {
@@ -1515,7 +1559,25 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
  * Returns -ENOTSUP when the node doesn't answer the lookup, so the caller can
  * fall back to the list.
  */
-static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool resend)
+/* The descriptor already held for this wire ID, when a lookup by a former name
+ * answers with a parameter the cache knows under its current one.
+ */
+static bool cached_with_id(uint16_t node, uint16_t id, const param_t **found)
+{
+	if (cached_node != node) {
+		return false;
+	}
+	for (size_t i = 0; i < cached_count; i++) {
+		if (cached[i]->id == id) {
+			*found = cached[i];
+			return true;
+		}
+	}
+	return false;
+}
+
+static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool resend,
+			 const param_t **found)
 {
 	size_t length = strlen(name);
 	csp_conn_t *connection;
@@ -1578,10 +1640,16 @@ static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool
 
 				if (strcmp(wire->name, name) != 0) {
 					result = -EBADMSG;
+				} else if (cached_with_id(node, sys_get_be16(data), found)) {
+					/* A former name of a parameter already held. */
+					result = 0;
 				} else {
 					memset(data + size, 0, sizeof(*wire) - size);
 					result =
 						stage_remote_descriptor(node, wire, data, deadline);
+					if (result == 0) {
+						*found = cached[cached_count - 1U];
+					}
 				}
 			}
 		}
@@ -1608,9 +1676,8 @@ static int find_remote(uint16_t node, const char *name, const param_t **found, i
 		}
 	}
 
-	result = lookup_remote(node, name, deadline, resend);
+	result = lookup_remote(node, name, deadline, resend, found);
 	if (result == 0) {
-		*found = cached[cached_count - 1U];
 		return 0;
 	}
 	if (result != -ENOTSUP) {
@@ -1811,7 +1878,8 @@ int kfsw_param_remote_get_many(uint16_t node, const char *const *names, size_t c
 			       struct kfsw_param_value *values)
 {
 	return kfsw_param_remote_get_many_until(node, names, count, values,
-						k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS +
+						(int64_t)kfsw_time_monotonic_ms() +
+							CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS +
 							CONFIG_KFSW_PARAM_TIMEOUT_MS);
 }
 
@@ -1822,8 +1890,8 @@ int kfsw_param_remote_get(uint16_t node, const char *name, struct kfsw_param_val
 
 int kfsw_param_remote_set(uint16_t node, const char *name, const struct kfsw_param_value *value)
 {
-	int64_t deadline =
-		k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS + CONFIG_KFSW_PARAM_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS +
+			   CONFIG_KFSW_PARAM_TIMEOUT_MS;
 	if (k_mutex_lock(&kfsw_param_remote_lock, K_MSEC(remaining_ms(deadline))) != 0) {
 		return -ETIMEDOUT;
 	}
@@ -1849,13 +1917,14 @@ int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, v
 int kfsw_param_remote_visit(uint16_t node, kfsw_param_visitor_t visitor, void *context)
 {
 	return kfsw_param_remote_visit_until(node, visitor, context,
-					     k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS);
+					     (int64_t)kfsw_time_monotonic_ms() +
+						     CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS);
 }
 
 int kfsw_param_remote_visit_table(uint16_t node, uint8_t table, kfsw_param_visitor_t visitor,
 				  void *context)
 {
-	int64_t deadline = k_uptime_get() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
 	int result;
 
 	if (table == 0U) {

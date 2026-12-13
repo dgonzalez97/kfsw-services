@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <kfsw/services/event_ids.h>
 
 #if CONFIG_KFSW_PARAM
 #include <kfsw/services/parameter.h>
@@ -70,14 +71,6 @@ enum kfsw_scrub_state {
 	KFSW_SCRUB_UNREADABLE = 4,
 	/** The region does not exist in this build. */
 	KFSW_SCRUB_ABSENT = 5,
-};
-
-/** Event IDs of this service. */
-enum kfsw_scrub_event {
-	/** A region's image no longer matches its reference. Payload: the
-	 *  region id, then the measured CRC32 as a big-endian u32.
-	 */
-	KFSW_EVENT_SCRUB_MISMATCH = 1,
 };
 
 /** What the last sweep found in one region. */
@@ -149,8 +142,8 @@ int kfsw_scrub_sweep_region(enum kfsw_scrub_region region);
  */
 int kfsw_scrub_learn(enum kfsw_scrub_region region);
 
-/** Copy the counters. */
-void kfsw_scrub_get_status(struct kfsw_scrub_status *status);
+/** Copy the counters. Returns 0, or -EINVAL when @p status is NULL. */
+int kfsw_scrub_get_status(struct kfsw_scrub_status *status);
 
 /** Read one region's last result. Returns -EINVAL for an unknown region. */
 int kfsw_scrub_get_result(enum kfsw_scrub_region region, struct kfsw_scrub_result *result);

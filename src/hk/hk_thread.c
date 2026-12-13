@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <zephyr/kernel.h>
+#include <kfsw/platform/time.h>
 #include <kfsw/services/hk.h>
 #include "hk_internal.h"
 
@@ -24,19 +25,20 @@ static void hk_collector(void *a, void *b, void *c)
 			if (!kfsw_hk_enabled() || !kfsw_hk_clock_valid()) {
 				break;
 			}
-			if (kfsw_hk_schedule_take(index, k_uptime_get(), &due)) {
+			if (kfsw_hk_schedule_take(index, (int64_t)kfsw_time_monotonic_ms(), &due)) {
 				(void)kfsw_hk_collect(index);
-				kfsw_hk_schedule_finish(index, &due, k_uptime_get());
+				kfsw_hk_schedule_finish(index, &due,
+							(int64_t)kfsw_time_monotonic_ms());
 			}
 #if CONFIG_KFSW_HK_BEACON
 			if (kfsw_hk_enabled() && kfsw_hk_clock_valid()) {
-				kfsw_hk_beacon_tick(index, k_uptime_get());
+				kfsw_hk_beacon_tick(index, (int64_t)kfsw_time_monotonic_ms());
 			}
 #endif
 		}
 		/* Clock changes have no wake hook yet. Poll at most every 200 ms. */
 		int64_t wait = (kfsw_hk_enabled() && kfsw_hk_clock_valid())
-				       ? kfsw_hk_schedule_wait(k_uptime_get())
+				       ? kfsw_hk_schedule_wait((int64_t)kfsw_time_monotonic_ms())
 				       : 200;
 
 		(void)k_sem_take(&schedule_wake, K_MSEC(wait));

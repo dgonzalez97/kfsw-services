@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <kfsw/services/event_ids.h>
 
 #include <kfsw/services/parameter.h>
 
@@ -39,16 +40,6 @@ extern "C" {
 /** Parameter table of this service. */
 #define KFSW_TABLE_PARAM_TABLE_ID 37U
 #define KFSW_TABLE_PARAM_TABLE_NAME "table"
-
-/** Event IDs of this service. */
-enum kfsw_table_event {
-	/** A file was refused; nothing was applied. */
-	KFSW_EVENT_TABLE_REJECTED = 1,
-	/** A file was adopted. */
-	KFSW_EVENT_TABLE_LOADED = 2,
-	/** The last load was undone. */
-	KFSW_EVENT_TABLE_REVERTED = 3,
-};
 
 /** Whether anything is loaded, and whether it can still be undone. */
 enum kfsw_table_state {

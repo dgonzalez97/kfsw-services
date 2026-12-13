@@ -126,9 +126,15 @@ int kfsw_fbo_get_status(struct kfsw_fbo_status *status);
  *  command exactly as a procedure line does, so a release is an ordinary
  *  invocation with the same validation, counters and events.
  *
- *  The queue is volatile. A reset clears it, deliberately: a queue that
- *  outlives a reset while its clock may have jumped fires at the wrong time
- *  with nobody watching.
+ *  With CONFIG_KFSW_FBO_SCHEDULE_PERSIST the queue is saved on every change
+ *  and read back at boot. A change to an absolute entry is saved before it
+ *  takes effect, and its release is saved as running before the command runs,
+ *  so a reset never releases an entry twice. What a reset does to each entry is a PROVISIONAL
+ *  policy: a scheduled relative entry is dropped, because its deadline was on
+ *  the monotonic clock the reset started again; a scheduled absolute entry
+ *  waits as before, runs if it is no more than the latency buffer late, and is
+ *  overdue otherwise; an entry that was running is failed with its outcome
+ *  unknown. Without persistence a reset clears the queue.
  *
  *  Two kinds of time, and they are not equally safe.
  *
@@ -150,6 +156,9 @@ int kfsw_fbo_get_status(struct kfsw_fbo_status *status);
 
 /** Longest entry text, a command name and its arguments, with the terminator. */
 #define KFSW_FBO_SCHEDULE_LINE_MAX 80U
+
+/** Where the queue is saved, below the storage mount point. */
+#define KFSW_FBO_SCHEDULE_FILE "/fbo-schedule.dat"
 
 /** Which clock an entry is due against. */
 enum kfsw_fbo_time_kind {
@@ -173,6 +182,8 @@ enum kfsw_fbo_entry_status {
 	KFSW_FBO_ENTRY_OVERDUE = 4,
 	/** Cancelled before it was released. */
 	KFSW_FBO_ENTRY_CANCELLED = 5,
+	/** A relative entry still waiting when the node reset; never released. */
+	KFSW_FBO_ENTRY_DROPPED = 6,
 };
 
 /** One queue entry. */
@@ -231,6 +242,9 @@ struct kfsw_fbo_schedule_status {
 	uint16_t failed;
 	uint16_t overdue;
 	uint16_t cancelled;
+	uint16_t dropped;
+	/** Saves of the queue that failed since boot. */
+	uint32_t save_failures;
 	/** Whether the wall clock has been set, which is what absolute entries need. */
 	bool clock_set;
 	/** Last error a release reported. */
@@ -257,6 +271,8 @@ struct kfsw_fbo_schedule_status {
  * @retval -EEXIST An entry with this content is already live; @p index names it.
  * @retval -ENOTSUP @p node is another node and this build has no remote
  *         commanding.
+ * @return Another negative errno when an absolute entry could not be saved;
+ *         nothing changed.
  */
 int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t node,
 			  const char *line, uint16_t *index);
@@ -268,10 +284,16 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
  * @retval -ENOENT No such slot.
  * @retval -EALREADY The entry is running, or has already finished. Cancellation
  *         never claims to have stopped something that fired.
+ * @return Another negative errno when the cancel of an absolute entry could
+ *         not be saved; the entry is still scheduled.
  */
 int kfsw_fbo_schedule_cancel(uint16_t index);
 
-/** Empty the queue. A release in flight finishes. Returns the slots dropped. */
+/**
+ * Empty the queue. A release in flight finishes. Returns the slots dropped, or
+ * a negative errno when a waiting absolute entry was among them, the change
+ * could not be saved, and nothing was dropped.
+ */
 int kfsw_fbo_schedule_clear(void);
 
 /** Read one slot. Returns -ENOENT for an empty or out-of-range slot. */

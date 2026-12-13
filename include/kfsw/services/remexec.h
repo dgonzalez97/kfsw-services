@@ -153,8 +153,8 @@ int kfsw_remexec_init(const struct kfsw_remexec_allowlist *allowlist);
 /** Whether an allowlist was adopted. */
 bool kfsw_remexec_is_initialized(void);
 
-/** Read the lifetime totals. */
-void kfsw_remexec_get_stats(struct kfsw_remexec_stats *stats);
+/** Read the lifetime totals. Returns 0, or -EINVAL when @p stats is NULL. */
+int kfsw_remexec_get_stats(struct kfsw_remexec_stats *stats);
 
 /** The most recent refusal, as the operator was told it. Empty before any. */
 const char *kfsw_remexec_last_refusal(void);

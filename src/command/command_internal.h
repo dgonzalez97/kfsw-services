@@ -72,6 +72,8 @@ int kfsw_command_encode_args(const struct kfsw_command_arg *args, size_t arg_cou
  * Resolve a registered command name to its wire identifier, for a request that
  * leaves this node.
  */
+bool kfsw_command_is_irreversible(uint16_t id, struct kfsw_command_info *info);
+
 int kfsw_command_lookup_id(const char *name, uint16_t *id);
 
 #endif

@@ -6,6 +6,13 @@
 #include <kfsw/services/command.h>
 #include <kfsw/services/parameter.h>
 
+static uint32_t command_authority_refused;
+
+static void sample_authority_refused(void *value)
+{
+	*(uint32_t *)value = kfsw_authority_refusals();
+}
+
 static uint32_t command_invoked;
 static uint32_t command_failed;
 static uint32_t command_unknown;
@@ -91,7 +98,7 @@ static const struct kfsw_param_definition command_param_definitions[] = {
 		.type = KFSW_PARAM_U32,
 		.flags = KFSW_PARAM_FLAG_READ_ONLY,
 		.name = "cmd_failed",
-		.description = "Outcomes other than OK, UNKNOWN, DENIED; wraps at 2^32",
+		.description = "Other than OK, ACCEPTED, UNKNOWN, DENIED; wraps at 2^32",
 		.value = &command_failed,
 		.sample = sample_failed,
 	},
@@ -149,6 +156,15 @@ static const struct kfsw_param_definition command_param_definitions[] = {
 		.validate = validate_echo,
 		.changed = apply_echo,
 		.sample = sample_echo,
+	},
+	{
+		.offset = 0x1cU,
+		.type = KFSW_PARAM_U32,
+		.flags = KFSW_PARAM_FLAG_READ_ONLY,
+		.name = "cmd_auth_refused",
+		.description = "Ingress authority refusals since boot; wraps at 2^32",
+		.value = &command_authority_refused,
+		.sample = sample_authority_refused,
 	},
 };
 

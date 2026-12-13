@@ -4,7 +4,9 @@
 #include <string.h>
 
 #include <zephyr/fs/fs.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
+#include <zephyr/sys/util.h>
 
 #include "ftp_internal.h"
 
@@ -99,17 +101,43 @@ int kfsw_ftp_make_temporary_path(const char *path, char *temporary_path, size_t 
 #define KFSW_FTP_PARTIAL_MAGIC 0x4B465450UL /* "KFTP" */
 #define KFSW_FTP_PARTIAL_VERSION 1U
 
+/* The note's fields, each a little-endian u32: magic, version, total size,
+ * file CRC32, then the CRC32 of the four before it. Little-endian is the
+ * layout the note had when it was written as a native struct on every
+ * supported target, so a note left by an older image still reads.
+ */
+#define PARTIAL_NOTE_MAGIC_AT 0U
+#define PARTIAL_NOTE_VERSION_AT 4U
+#define PARTIAL_NOTE_TOTAL_SIZE_AT 8U
+#define PARTIAL_NOTE_CRC32_AT 12U
+#define PARTIAL_NOTE_CHECK_AT 16U
+#define PARTIAL_NOTE_SIZE 20U
+
 struct partial_note {
-	uint32_t magic;
-	uint32_t version;
 	uint32_t total_size;
 	uint32_t crc32;
-	uint32_t note_crc32;
 };
 
-static uint32_t note_crc(const struct partial_note *note)
+static void encode_note(uint8_t *data, const struct partial_note *note)
 {
-	return crc32_ieee((const uint8_t *)note, offsetof(struct partial_note, note_crc32));
+	sys_put_le32(KFSW_FTP_PARTIAL_MAGIC, &data[PARTIAL_NOTE_MAGIC_AT]);
+	sys_put_le32(KFSW_FTP_PARTIAL_VERSION, &data[PARTIAL_NOTE_VERSION_AT]);
+	sys_put_le32(note->total_size, &data[PARTIAL_NOTE_TOTAL_SIZE_AT]);
+	sys_put_le32(note->crc32, &data[PARTIAL_NOTE_CRC32_AT]);
+	sys_put_le32(crc32_ieee(data, PARTIAL_NOTE_CHECK_AT), &data[PARTIAL_NOTE_CHECK_AT]);
+}
+
+static int decode_note(const uint8_t *data, struct partial_note *note)
+{
+	if ((sys_get_le32(&data[PARTIAL_NOTE_MAGIC_AT]) != KFSW_FTP_PARTIAL_MAGIC) ||
+	    (sys_get_le32(&data[PARTIAL_NOTE_VERSION_AT]) != KFSW_FTP_PARTIAL_VERSION) ||
+	    (sys_get_le32(&data[PARTIAL_NOTE_CHECK_AT]) !=
+	     crc32_ieee(data, PARTIAL_NOTE_CHECK_AT))) {
+		return -EILSEQ;
+	}
+	note->total_size = sys_get_le32(&data[PARTIAL_NOTE_TOTAL_SIZE_AT]);
+	note->crc32 = sys_get_le32(&data[PARTIAL_NOTE_CRC32_AT]);
+	return 0;
 }
 
 static int make_note_path(const char *path, char *note_path, size_t note_path_size)
@@ -131,6 +159,7 @@ static int make_note_path(const char *path, char *note_path, size_t note_path_si
 
 static int read_note(const char *note_path, struct partial_note *note)
 {
+	uint8_t data[PARTIAL_NOTE_SIZE];
 	struct fs_file_t file;
 	ssize_t bytes_read;
 	int close_result;
@@ -141,7 +170,7 @@ static int read_note(const char *note_path, struct partial_note *note)
 	if (result != 0) {
 		return result;
 	}
-	bytes_read = fs_read(&file, note, sizeof(*note));
+	bytes_read = fs_read(&file, data, sizeof(data));
 	close_result = fs_close(&file);
 	if (bytes_read < 0) {
 		return (int)bytes_read;
@@ -149,14 +178,10 @@ static int read_note(const char *note_path, struct partial_note *note)
 	if (close_result != 0) {
 		return close_result;
 	}
-	if ((size_t)bytes_read != sizeof(*note)) {
+	if ((size_t)bytes_read != sizeof(data)) {
 		return -EILSEQ;
 	}
-	if ((note->magic != KFSW_FTP_PARTIAL_MAGIC) ||
-	    (note->version != KFSW_FTP_PARTIAL_VERSION) || (note->note_crc32 != note_crc(note))) {
-		return -EILSEQ;
-	}
-	return 0;
+	return decode_note(data, note);
 }
 
 int kfsw_ftp_partial_note_read(const char *path, uint32_t *total_size, uint32_t *crc32)
@@ -221,12 +246,11 @@ int kfsw_ftp_partial_resume_point(const char *path, struct kfsw_ftp_workspace *w
 int kfsw_ftp_partial_note_write(const char *path, uint32_t total_size, uint32_t crc32)
 {
 	char note_path[KFSW_FTP_FULL_PATH_SIZE];
-	struct partial_note note = {
-		.magic = KFSW_FTP_PARTIAL_MAGIC,
-		.version = KFSW_FTP_PARTIAL_VERSION,
+	const struct partial_note note = {
 		.total_size = total_size,
 		.crc32 = crc32,
 	};
+	uint8_t data[PARTIAL_NOTE_SIZE];
 	struct fs_file_t file;
 	ssize_t written;
 	int close_result;
@@ -235,16 +259,16 @@ int kfsw_ftp_partial_note_write(const char *path, uint32_t total_size, uint32_t 
 	if (result != 0) {
 		return result;
 	}
-	note.note_crc32 = note_crc(&note);
+	encode_note(data, &note);
 	fs_file_t_init(&file);
 	result = fs_open(&file, note_path, FS_O_CREATE | FS_O_WRITE | FS_O_TRUNC);
 	if (result != 0) {
 		return result;
 	}
-	written = fs_write(&file, &note, sizeof(note));
+	written = fs_write(&file, data, sizeof(data));
 	if (written < 0) {
 		result = (int)written;
-	} else if ((size_t)written != sizeof(note)) {
+	} else if ((size_t)written != sizeof(data)) {
 		result = -EIO;
 	}
 	if (result == 0) {
@@ -411,4 +435,37 @@ int kfsw_ftp_local_list(const char *virtual_path, struct kfsw_ftp_workspace *wor
 		(void)kfsw_ftp_list_roots(visitor, context);
 	}
 	return close_result;
+}
+
+/* CRC covers only the requested bytes; reject short reads, including a file
+ * truncated after the server checked its size. No offset+length arithmetic. */
+int kfsw_ftp_range_crc(const char *path, struct kfsw_ftp_workspace *workspace, uint32_t offset,
+		       uint32_t length, uint32_t *crc32)
+{
+	struct fs_file_t file;
+	uint32_t crc = 0;
+	int result;
+	fs_file_t_init(&file);
+	result = fs_open(&file, path, FS_O_READ);
+	if (result != 0) {
+		return result;
+	}
+	result = fs_seek(&file, offset, FS_SEEK_SET);
+	while (result == 0 && length != 0U) {
+		ssize_t n = fs_read(&file, workspace->chunk, MIN(length, sizeof(workspace->chunk)));
+		if (n <= 0) {
+			result = n < 0 ? (int)n : -EIO;
+			break;
+		}
+		crc = crc32_ieee_update(crc, workspace->chunk, n);
+		length -= n;
+	}
+	int closed = fs_close(&file);
+	if (result == 0) {
+		result = closed;
+	}
+	if (result == 0) {
+		*crc32 = crc;
+	}
+	return result;
 }
