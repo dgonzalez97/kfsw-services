@@ -465,9 +465,21 @@ static void queue_beat_handler(struct k_work *work)
 		if (health_entries[queue_handle].reports < UINT32_MAX) {
 			health_entries[queue_handle].reports++;
 		}
+		(void)k_work_schedule(&queue_beat, K_MSEC(CONFIG_KFSW_HEALTH_QUEUE_PERIOD_MS));
 	}
 	k_mutex_unlock(&health_lock);
-	(void)k_work_schedule(&queue_beat, K_MSEC(CONFIG_KFSW_HEALTH_QUEUE_PERIOD_MS));
+}
+
+/* Caller holds health_lock. A running handler sees removal before rescheduling. */
+static void queue_heartbeat_remove(void)
+{
+	if (queue_handle >= 0) {
+		health_entries[queue_handle].used = false;
+		health_entries[queue_handle].name[0] = '\0';
+		health_state.count--;
+		queue_handle = -1;
+		(void)k_work_cancel_delayable(&queue_beat);
+	}
 }
 
 static int queue_heartbeat_start(void)
@@ -478,16 +490,28 @@ static int queue_heartbeat_start(void)
 	if (queue_handle >= 0) {
 		return 0;
 	}
+	/* Zephyr k_work_schedule() also returns zero for cancelling work. */
+	if ((k_work_busy_get(&queue_beat.work) & K_WORK_CANCELING) != 0U) {
+		return -EBUSY;
+	}
 	result = register_entry(KFSW_HEALTH_QUEUE_COMPONENT, CONFIG_KFSW_HEALTH_QUEUE_DEADLINE_MS,
 				&handle, true);
 	if (result != 0) {
 		return result;
 	}
 	queue_handle = handle;
-	(void)k_work_schedule(&queue_beat, K_NO_WAIT);
+	result = k_work_schedule(&queue_beat, K_NO_WAIT);
+	if (result < 0) {
+		queue_heartbeat_remove();
+		return result;
+	}
 	return 0;
 }
 #else
+static void queue_heartbeat_remove(void)
+{
+}
+
 static int queue_heartbeat_start(void)
 {
 	return 0;
@@ -590,15 +614,17 @@ int kfsw_health_startup_begin(uint8_t stage_id, const char *name, uint32_t budge
 	startup.budget_ms = budget_ms;
 	startup.stage_start_ms = now;
 	startup.startup_start_ms = now;
+	result = queue_heartbeat_start();
+	if (result != 0) {
+		latch_failure_locked(KFSW_HEALTH_STARTUP_HEARTBEAT, now);
+		k_mutex_unlock(&health_lock);
+		publish_failure(name, KFSW_HEALTH_STARTUP_HEARTBEAT, 0U, now);
+		return result;
+	}
 	startup.takeover_pending = true;
 	startup.takeover_result = -EINPROGRESS;
 	health_state.state = KFSW_HEALTH_OK;
 	k_sem_reset(&health_ack);
-	k_mutex_unlock(&health_lock);
-
-	(void)queue_heartbeat_start();
-
-	k_mutex_lock(&health_lock, K_FOREVER);
 	supervisor_start_locked();
 	k_mutex_unlock(&health_lock);
 
@@ -630,6 +656,7 @@ int kfsw_health_startup_begin(uint8_t stage_id, const char *name, uint32_t budge
 		/* A late acknowledgement must not hand the watchdog over after this. */
 		startup.takeover_pending = false;
 		latch_failure_locked(failure, now);
+		queue_heartbeat_remove();
 	}
 	k_mutex_unlock(&health_lock);
 
@@ -854,8 +881,14 @@ int kfsw_health_start(void)
 		k_mutex_unlock(&health_lock);
 		return result;
 	}
+	result = queue_heartbeat_start();
+	if (result != 0) {
+		k_mutex_unlock(&health_lock);
+		return result;
+	}
 	result = kfsw_platform_watchdog_release();
 	if (result != 0) {
+		queue_heartbeat_remove();
 		k_mutex_unlock(&health_lock);
 		kfsw_log_error("Health could not take over the watchdog: %d", result);
 		return result;
@@ -866,7 +899,6 @@ int kfsw_health_start(void)
 	kfsw_log_info("Health supervising %u component(s) every %u ms", health_state.count,
 		      health_interval_ms);
 	k_mutex_unlock(&health_lock);
-	(void)queue_heartbeat_start();
 	kfsw_log_debug("Health took the watchdog over from the platform keep-alive");
 	return 0;
 }

@@ -159,6 +159,8 @@ enum kfsw_health_startup_failure {
 	KFSW_HEALTH_STARTUP_TAKEOVER = 2,
 	/** No watchdog is bound, so no reset can be guaranteed. */
 	KFSW_HEALTH_STARTUP_NO_WATCHDOG = 3,
+	/** The required queue heartbeat could not register or schedule. */
+	KFSW_HEALTH_STARTUP_HEARTBEAT = 4,
 };
 
 /** Startup progress, copied out under the health lock. */
