@@ -35,6 +35,12 @@ struct kfsw_command_source {
 int kfsw_authority_check(enum kfsw_authority_class action, uint16_t command_id,
 			 const struct kfsw_command_source *source);
 
+/**
+ * CMP clock-write adapter for kfsw_csp_set_clock_authorizer(). Uses the general
+ * irreversible-command allowlist and records refusals through the same path.
+ */
+bool kfsw_authority_clock_write(uint16_t node, const char *interface, bool authenticated);
+
 /** Refusals since boot, modulo 2^32, including non-registry operations. */
 uint32_t kfsw_authority_refusals(void);
 
