@@ -177,12 +177,9 @@ static void refuse(struct kfsw_remexec_reply *reply, enum kfsw_remexec_status st
 	kfsw_log_warning("Remote execution refused: %s", service.last_refusal);
 }
 
-static void refuse_not_offered(struct kfsw_remexec_reply *reply, const char *command)
+static void refuse_not_offered(struct kfsw_remexec_reply *reply)
 {
-	char reason[KFSW_REMEXEC_REFUSAL_MAX];
-
-	(void)snprintk(reason, sizeof(reason), "'%s' is not offered for remote execution", command);
-	refuse(reply, KFSW_REMEXEC_NOT_OFFERED, reason);
+	refuse(reply, KFSW_REMEXEC_NOT_OFFERED, "command is not offered for remote execution");
 }
 
 static bool printable(const char *text)
@@ -378,7 +375,7 @@ void kfsw_remexec_list_local(const char *prefix, struct kfsw_remexec_reply *repl
 	 * opted in is not an error, it offers nothing.
 	 */
 	if (narrowed && (matches == 0U)) {
-		refuse_not_offered(reply, prefix);
+		refuse_not_offered(reply);
 		return;
 	}
 	finish(reply);
@@ -415,7 +412,7 @@ void kfsw_remexec_run_local(const char *line, struct kfsw_remexec_reply *reply)
 	}
 	entry = offered(line);
 	if (entry == NULL) {
-		refuse_not_offered(reply, line);
+		refuse_not_offered(reply);
 		return;
 	}
 	if (k_mutex_lock(&remexec_executor, K_NO_WAIT) != 0) {
@@ -428,7 +425,7 @@ void kfsw_remexec_run_local(const char *line, struct kfsw_remexec_reply *reply)
 	capture.buf[0] = '\0';
 	/* What was asked for, recorded before it runs: a command that never
 	   returns is the one an operator most needs to see named. */
-	(void)strncpy(service.last_command, line, sizeof(service.last_command) - 1U);
+	(void)strncpy(service.last_command, entry->command, sizeof(service.last_command) - 1U);
 	service.last_command[sizeof(service.last_command) - 1U] = '\0';
 	service.stats.running = true;
 	started = (int64_t)kfsw_time_monotonic_ms();
@@ -452,7 +449,7 @@ void kfsw_remexec_run_local(const char *line, struct kfsw_remexec_reply *reply)
 	finish(reply);
 	saturating_increment(&service.stats.accepted);
 	k_mutex_unlock(&remexec_executor);
-	kfsw_log_info("Remote execution '%s': %s result=%d output=%u/%u", line,
+	kfsw_log_info("Remote execution '%s': %s result=%d output=%u/%u", entry->command,
 		      kfsw_remexec_status_name(reply->status), handler_result,
 		      (unsigned int)reply->size, (unsigned int)reply->produced);
 }

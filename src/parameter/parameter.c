@@ -881,6 +881,45 @@ int kfsw_param_get_by_id(uint16_t id, struct kfsw_param_value *value)
 	return result;
 }
 
+int kfsw_param_set_protected_text(const char *name, const char *text)
+{
+	const struct kfsw_param_entry *entry;
+	struct kfsw_param_value value;
+	int result;
+
+	if (name == NULL || text == NULL) {
+		return -EINVAL;
+	}
+	if (!initialized) {
+		return -EACCES;
+	}
+	kfsw_param_table_lock();
+	entry = kfsw_param_find_name(name);
+	if (entry == NULL) {
+		result = -ENOENT;
+	} else if (entry->info.read_only || (entry->info.flags & KFSW_PARAM_FLAG_PIN) == 0U) {
+		result = -EACCES;
+	} else {
+		value = (struct kfsw_param_value){.type = entry->info.type,
+						  .size = entry_capacity(entry)};
+		result = kfsw_param_parse_text(text, &value);
+		if (result == 0) {
+			result = kfsw_param_validate_entry(entry, &value);
+		}
+		if (result == 0) {
+			result = kfsw_param_wire_apply(entry, &value);
+		}
+	}
+	kfsw_param_table_unlock();
+#if CONFIG_KFSW_PARAM_PERSISTENCE
+	if (result == 0 && kfsw_param_autosave_enabled() &&
+	    (entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) {
+		(void)kfsw_param_persist_save();
+	}
+#endif
+	return result;
+}
+
 int kfsw_param_set(const char *name, const struct kfsw_param_value *value)
 {
 	const struct kfsw_param_entry *entry;

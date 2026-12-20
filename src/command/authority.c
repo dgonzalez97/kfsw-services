@@ -17,15 +17,6 @@
 #define INTERFACE_SIZE 16U
 
 static atomic_t refusals;
-static const char *const policies[] = {
-	CONFIG_KFSW_AUTHORITY_IRREVERSIBLE,
-	CONFIG_KFSW_AUTHORITY_REBOOT,
-	CONFIG_KFSW_AUTHORITY_ACTIVATION,
-	CONFIG_KFSW_AUTHORITY_TABLE,
-};
-BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_IRREVERSIBLE) <= POLICY_SIZE);
-BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_REBOOT) <= POLICY_SIZE);
-BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_ACTIVATION) <= POLICY_SIZE);
 BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_TABLE) <= POLICY_SIZE);
 
 static bool rule_matches(char *rule, const struct kfsw_command_source *source, bool *valid)
@@ -79,10 +70,10 @@ static bool allowed(enum kfsw_authority_class action, const struct kfsw_command_
 	bool valid = true;
 	unsigned int count = 0U;
 
-	if ((unsigned int)action >= ARRAY_SIZE(policies) || source == NULL) {
+	if (action != KFSW_AUTHORITY_TABLE || source == NULL) {
 		return false;
 	}
-	strcpy(policy, policies[action]);
+	strcpy(policy, CONFIG_KFSW_AUTHORITY_TABLE);
 	rule = policy;
 	while (*rule != '\0') {
 		char *next = strchr(rule, ',');
@@ -141,14 +132,7 @@ uint32_t kfsw_authority_refusals(void)
 	return (uint32_t)atomic_get(&refusals);
 }
 
-bool kfsw_authority_clock_write(uint16_t node, const char *interface, bool authenticated)
+void kfsw_authority_count_refusal(void)
 {
-	const struct kfsw_command_source source = {
-		.node = node,
-		.interface = interface,
-		.authenticated = authenticated,
-		.via_csp = true,
-	};
-
-	return kfsw_authority_check(KFSW_AUTHORITY_IRREVERSIBLE, 0U, &source) == 0;
+	(void)atomic_inc(&refusals);
 }

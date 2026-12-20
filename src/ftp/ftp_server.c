@@ -148,9 +148,25 @@ static int serve_stat(struct kfsw_ftp_link *link, const struct kfsw_ftp_message 
 	int result = copy_request_path(request, virtual_path, sizeof(virtual_path));
 
 	if (result == 0) {
-		result = kfsw_ftp_local_stat(virtual_path, &server_workspace, &info);
+#if CONFIG_KFSW_FTP_PROTECTED_READ
+		result = kfsw_ftp_resolve_path(virtual_path, true, server_workspace.path,
+					       sizeof(server_workspace.path));
+		if (result == 0 && !kfsw_ftp_read_allowed(link->peer, server_workspace.path)) {
+			result = -EACCES;
+		}
+		if (result == 0)
+#endif
+		{
+			result = kfsw_ftp_local_stat(virtual_path, &server_workspace, &info);
+		}
 	}
 
+#if CONFIG_KFSW_FTP_PROTECTED_READ
+	if (result == 0 && !kfsw_ftp_read_allowed(link->peer, server_workspace.path)) {
+		result = -EACCES;
+		memset(&info, 0, sizeof(info));
+	}
+#endif
 	const struct kfsw_ftp_message response = {
 		.opcode = KFSW_FTP_OP_STAT_RESPONSE,
 		.flags = (result == 0) ? (uint8_t)info.type : 0U,
@@ -362,6 +378,12 @@ static int serve_get(struct kfsw_ftp_link *link, const struct kfsw_ftp_message *
 	} else {
 		result = resolve_message_path(request, false);
 	}
+#if CONFIG_KFSW_FTP_PROTECTED_READ
+	transfer.protected_read = true;
+	if (result == 0 && !kfsw_ftp_read_allowed(link->peer, server_workspace.path)) {
+		result = -EACCES;
+	}
+#endif
 	if (result == 0) {
 		result = fs_stat(server_workspace.path, &entry);
 	}
@@ -403,6 +425,14 @@ static int serve_get(struct kfsw_ftp_link *link, const struct kfsw_ftp_message *
 	/* The offset names what this node is not going to send again; zero means
 	 * the claim was refused and the file comes whole.
 	 */
+#if CONFIG_KFSW_FTP_PROTECTED_READ
+	if (!kfsw_ftp_read_allowed(link->peer, server_workspace.path)) {
+		(void)fs_close(&transfer.file);
+		kfsw_ftp_status_end(true, -EACCES);
+		return send_status(link, KFSW_FTP_OP_GET_RESULT, request->request_id,
+				   wire_status(-EACCES), 0U, 0U);
+	}
+#endif
 	result = send_ready(link, KFSW_FTP_OP_GET_INFO, request->request_id, transfer.offset,
 			    transfer.total_size, transfer.crc32);
 	if (result == 0) {
@@ -410,9 +440,16 @@ static int serve_get(struct kfsw_ftp_link *link, const struct kfsw_ftp_message *
 	} else {
 		(void)fs_close(&transfer.file);
 	}
+#if CONFIG_KFSW_FTP_PROTECTED_READ
+	if (!kfsw_ftp_read_allowed(link->peer, server_workspace.path)) {
+		result = -EACCES;
+	}
+#endif
 	kfsw_ftp_status_end(true, result);
 	return send_status(link, KFSW_FTP_OP_GET_RESULT, request->request_id,
-			   kfsw_ftp_errno_to_wire_status(result), transfer.offset, transfer.crc32);
+			   kfsw_ftp_errno_to_wire_status(result),
+			   result == -EACCES ? 0U : transfer.offset,
+			   result == -EACCES ? 0U : transfer.crc32);
 }
 
 static int serve_transfer_status(struct kfsw_ftp_link *link, const struct kfsw_ftp_message *request)

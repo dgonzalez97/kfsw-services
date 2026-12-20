@@ -170,3 +170,41 @@ int kfsw_ftp_options_check(const struct kfsw_ftp_options *options, bool upload)
 	}
 	return 0;
 }
+
+#if CONFIG_KFSW_FTP_PROTECTED_READ
+static struct k_spinlock grant_lock;
+static uint16_t grant_node;
+static uint64_t grant_until;
+
+void kfsw_ftp_unlock(uint16_t node)
+{
+	uint64_t until = kfsw_time_monotonic_ms() + 300000U;
+	k_spinlock_key_t key = k_spin_lock(&grant_lock);
+	grant_node = node;
+	grant_until = until;
+	k_spin_unlock(&grant_lock, key);
+}
+
+bool kfsw_ftp_read_allowed(uint16_t node, const char *path)
+{
+	const char *procedures = KFSW_FTP_STORAGE_ROOT "/procedures";
+	/* Rules can be loaded by name, including files other than the boot default. */
+	const char *limits = KFSW_FTP_STORAGE_ROOT "/limits";
+	size_t length = strlen(procedures);
+	bool protected =
+		strncmp(path, "/kfsw/boot/firmware_", sizeof("/kfsw/boot/firmware_") - 1U) == 0 ||
+		(strncmp(path, procedures, length) == 0 &&
+		 (path[length] == '/' || path[length] == '.' || path[length] == '\0'));
+	length = strlen(limits);
+	protected |= strncmp(path, limits, length) == 0 &&
+		     (path[length] == '/' || path[length] == '\0' || path[length] == '.');
+	if (!protected) {
+		return true;
+	}
+	uint64_t now = kfsw_time_monotonic_ms();
+	k_spinlock_key_t key = k_spin_lock(&grant_lock);
+	bool allowed = node == grant_node && now < grant_until;
+	k_spin_unlock(&grant_lock, key);
+	return allowed;
+}
+#endif

@@ -175,8 +175,8 @@ struct kfsw_param_table_info {
  */
 #define KFSW_PARAM_FLAG_LIVE 0x00020000UL
 
-/** Remote writes require activation authority; local writes remain permitted. */
-#define KFSW_PARAM_FLAG_ACTIVATION 0x00100000UL
+/** Plain remote writes are refused; PIN commands and local writes remain permitted. */
+#define KFSW_PARAM_FLAG_PIN 0x00100000UL
 
 /** Parameter may be configured locally, but remote writes are refused. */
 #define KFSW_PARAM_FLAG_LOCAL_ONLY 0x00040000UL
@@ -298,6 +298,11 @@ bool kfsw_param_is_initialized(void);
 int kfsw_param_parse_text(const char *text, struct kfsw_param_value *value);
 
 int kfsw_param_get(const char *name, struct kfsw_param_value *value);
+
+/** Write a PIN-protected definition using its existing parser and callbacks.
+ * Caller must first authorize the operation through command dispatch.
+ */
+int kfsw_param_set_protected_text(const char *name, const char *text);
 
 /** Write a scalar local parameter after exact type/size validation. */
 int kfsw_param_set(const char *name, const struct kfsw_param_value *value);
@@ -484,7 +489,7 @@ int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, v
 /**
  * Write a scalar parameter on a selected CSP node.
  * @retval -EACCES The descriptor is read-only.
- * @retval -EPERM The remote node refused activation authority.
+ * @retval -EPERM The remote node refused PIN-protected command.
  */
 int kfsw_param_remote_set(uint16_t node, const char *name, const struct kfsw_param_value *value);
 

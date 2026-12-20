@@ -98,8 +98,10 @@ enum kfsw_command_event {
 
 /** Command flags. */
 #define KFSW_COMMAND_FLAG_MUTATING BIT(0)
-/** Irreversible effects require ingress authority before the handler runs. */
+/** Irreversible effects require authority or the PIN gate before the handler runs. */
 #define KFSW_COMMAND_FLAG_IRREVERSIBLE BIT(1)
+/** Argument zero is the acting node PIN, checked at execution. */
+#define KFSW_COMMAND_FLAG_PIN BIT(2)
 
 /** Longest claim owner name, including the terminator. */
 #define KFSW_COMMAND_CLAIM_NAME_MAX 32U
@@ -174,7 +176,7 @@ struct kfsw_command_definition {
 	/** Description shown by `cmd list`. */
 	const char *help;
 	uint32_t flags;
-	/** Policy class when IRREVERSIBLE is set; zero uses the general policy. */
+	/** Policy class when IRREVERSIBLE is set; zero denies non-PIN commands. */
 	enum kfsw_authority_class authority;
 	uint8_t arg_count;
 	/** Expected type of each argument, in order. */
@@ -194,7 +196,7 @@ struct kfsw_command_info {
 	const char *name;
 	const char *help;
 	uint32_t flags;
-	/** Policy class when IRREVERSIBLE is set; zero uses the general policy. */
+	/** Policy class when IRREVERSIBLE is set; zero denies non-PIN commands. */
 	enum kfsw_authority_class authority;
 	uint8_t arg_count;
 	/** Expected type of each argument, so a front end can convert its input. */
@@ -354,6 +356,12 @@ int kfsw_command_invoke_remote_retry(uint16_t node, const char *name,
 				     struct kfsw_command_result *result);
 
 #endif /* CONFIG_KFSW_COMMAND_CSP */
+
+/** Render a command line with its PIN hidden. Returns -ENOSPC on truncation. */
+int kfsw_command_mask_line(const char *line, char *out, size_t capacity);
+
+/** True only for the pre-handler global PIN cooldown refusal. */
+bool kfsw_command_is_pin_cooldown(const struct kfsw_command_result *result);
 
 #if CONFIG_KFSW_PARAM
 /** Parameter table of this service, in the service band. */

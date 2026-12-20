@@ -272,32 +272,12 @@ int kfsw_fwu_lite_remote_verify(uint16_t node, const struct kfsw_fwu_handle *han
 	return control(node, KFSW_FWU_LITE_OP_VERIFY, handle, status);
 }
 
-int kfsw_fwu_lite_remote_activate(uint16_t node, const struct kfsw_fwu_handle *handle,
-				  struct kfsw_fwu_status *status)
-{
-	return control(node, KFSW_FWU_LITE_OP_START_FLASHING, handle, status);
-}
-
-int kfsw_fwu_lite_remote_golden(uint16_t node, const struct kfsw_fwu_handle *handle,
-				struct kfsw_fwu_status *status)
-{
-	return control(node, KFSW_FWU_LITE_OP_GOLDEN, handle, status);
-}
-
 int kfsw_fwu_lite_remote_abort(uint16_t node, const struct kfsw_fwu_handle *handle,
 			       struct kfsw_fwu_status *status)
 {
 	return control(node, KFSW_FWU_LITE_OP_ABORT, handle, status);
 }
 
-int kfsw_fwu_lite_start_flashing(uint16_t node)
-{
-	struct kfsw_fwu_status status = {0};
-	int result = kfsw_fwu_lite_remote_status(node, NULL, &status);
-	struct kfsw_fwu_handle handle = status.handle;
-
-	return result == 0 ? kfsw_fwu_lite_remote_activate(node, &handle, &status) : result;
-}
 /*
  * The image can be a node file or, on a host process, a host file. Paths under
  * the node's mount point are node files; boards don't build the host branch.
@@ -552,6 +532,12 @@ int kfsw_fwu_lite_send_file(uint16_t node, const char *path, struct kfsw_fwu_sta
 	}
 	if (result == 0) {
 		result = upload(connection, path, &image, &status, blocks_resent);
+	}
+	if (result == 0 && status.state == KFSW_FWU_RECEIVING) {
+		result = next_request(&request, KFSW_FWU_LITE_OP_VERIFY, &status.handle);
+		if (result == 0) {
+			result = retry(connection, &request, &status, &image, UINT32_MAX, 0U, NULL);
+		}
 	}
 	csp_close(connection);
 	if (receipt != NULL) {

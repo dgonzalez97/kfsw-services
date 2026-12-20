@@ -705,24 +705,10 @@ static void golden_report(uint8_t state, int result)
 #endif
 }
 
-int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
-			    const struct kfsw_command_source *source,
-			    struct kfsw_fwu_status *status)
+static int fwu_golden_locked(void)
 {
 	const struct flash_area *stage = NULL;
-	int result;
-	if (handle == NULL || status == NULL) {
-		return -EINVAL;
-	}
-	k_mutex_lock(&fwu_lock, K_FOREVER);
-	/* Recheck authority even on an idempotent success reply. */
-	result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, source);
-	if (result == 0) {
-		result = fwu_check_handle(handle);
-	}
-	if (result == 0 && fwu_state.state == KFSW_FWU_GOLDEN_READY) {
-		return fwu_snapshot_unlock(0, status);
-	}
+	int result = 0;
 	golden_status.attempts++;
 	if (result == 0 && (IS_ENABLED(CONFIG_KFSW_GOLDEN_IMAGE) || !boot_is_img_confirmed() ||
 			    mcuboot_swap_type() != BOOT_SWAP_TYPE_NONE)) {
@@ -759,9 +745,74 @@ int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
 		golden_status.failed++;
 		golden_report(3U, result);
 	}
-	return fwu_snapshot_unlock(result, status);
+	return result;
 }
+
 #endif
+
+int kfsw_fwu_discard_staged(void)
+{
+	int result = 0;
+
+	k_mutex_lock(&fwu_lock, K_FOREVER);
+#if CONFIG_KFSW_FWU_MCUBOOT
+	if (mcuboot_swap_type() != BOOT_SWAP_TYPE_NONE) {
+		k_mutex_unlock(&fwu_lock);
+		return -EBUSY;
+	}
+#endif
+	if (fwu_state.swap_scheduled || fwu_state.state == KFSW_FWU_READY ||
+	    fwu_state.state == KFSW_FWU_GOLDEN_READY || secondary_readers != 0U ||
+	    secondary_needed_for_revert()) {
+		result = -EBUSY;
+	} else if (fwu_state.state != KFSW_FWU_IDLE) {
+		result = fwu_abort_locked();
+		if (result == 0) {
+			memset(&fwu_state.handle, 0, sizeof(fwu_state.handle));
+		}
+	}
+	k_mutex_unlock(&fwu_lock);
+	return result;
+}
+
+int kfsw_fwu_activate_bound(bool golden, uint32_t size, uint32_t crc32)
+{
+	int result = -ENODEV;
+
+	k_mutex_lock(&fwu_lock, K_FOREVER);
+#if KFSW_FWU_PARTITION_PRESENT
+	if (fwu_state.state != KFSW_FWU_VERIFIED || fwu_state.received != fwu_state.total_size) {
+		result = -EINVAL;
+	} else if (size != fwu_state.total_size || crc32 != fwu_state.expected_crc32) {
+		result = -EILSEQ;
+	} else if (secondary_readers != 0U || secondary_needed_for_revert()) {
+		result = -EBUSY;
+	} else {
+		result = flash_area_open(KFSW_FWU_PARTITION_ID, &fwu_area);
+		if (result == 0) {
+			result = fwu_check_stored_image();
+			fwu_close_stream();
+		}
+		if (result == 0) {
+			if (golden) {
+#if CONFIG_KFSW_GOLDEN_UPDATE
+				result = fwu_golden_locked();
+#else
+				result = -ENOTSUP;
+#endif
+			} else {
+				result = fwu_finish_locked();
+			}
+		}
+	}
+#else
+	ARG_UNUSED(golden);
+	ARG_UNUSED(size);
+	ARG_UNUSED(crc32);
+#endif
+	k_mutex_unlock(&fwu_lock);
+	return result;
+}
 
 int kfsw_fwu_session_activate(const struct kfsw_fwu_handle *handle, struct kfsw_fwu_status *status)
 {

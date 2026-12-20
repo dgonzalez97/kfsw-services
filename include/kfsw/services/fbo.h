@@ -51,6 +51,8 @@ struct kfsw_fbo_status {
 	char name[KFSW_FBO_NAME_MAX];
 	/** Whether a procedure is running now. */
 	bool running;
+	/** Stopped at a cooldown refusal; manual resubmission required. */
+	bool deferred;
 	/** Lines carried out since boot, across all runs. */
 	uint32_t lines_run;
 	/** Lines that reported a failure. */
@@ -184,6 +186,8 @@ enum kfsw_fbo_entry_status {
 	KFSW_FBO_ENTRY_CANCELLED = 5,
 	/** A relative entry still waiting when the node reset; never released. */
 	KFSW_FBO_ENTRY_DROPPED = 6,
+	/** PIN cooldown exhausted; manual resubmission required. */
+	KFSW_FBO_ENTRY_DEFERRED = 7,
 };
 
 /** One queue entry. */
@@ -243,6 +247,8 @@ struct kfsw_fbo_schedule_status {
 	uint16_t overdue;
 	uint16_t cancelled;
 	uint16_t dropped;
+	/** Cooldown exhausted; manual resubmission required. */
+	uint16_t deferred;
 	/** Saves of the queue that failed since boot. */
 	uint32_t save_failures;
 	/** Whether the wall clock has been set, which is what absolute entries need. */
@@ -296,7 +302,7 @@ int kfsw_fbo_schedule_cancel(uint16_t index);
  */
 int kfsw_fbo_schedule_clear(void);
 
-/** Read one slot. Returns -ENOENT for an empty or out-of-range slot. */
+/** Read one slot with the PIN argument masked. Returns -ENOENT for an empty slot. */
 int kfsw_fbo_schedule_get_entry(uint16_t index, struct kfsw_fbo_schedule_entry *entry);
 
 /** Read the queue state. Returns -EINVAL for a NULL destination. */

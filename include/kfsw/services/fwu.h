@@ -1,6 +1,9 @@
 #ifndef KFSW_SERVICES_FWU_H
 #define KFSW_SERVICES_FWU_H
 
+/** Registered activation command identifier in the services allocation band. */
+#define KFSW_COMMAND_ID_FWU_ACTIVATE 25U
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -148,16 +151,8 @@ struct kfsw_fwu_status {
 	bool target_bound;
 };
 
-#if CONFIG_KFSW_GOLDEN_UPDATE
-/** Replace Golden from this verified session under the FWU lock. Enforces
- * transport provenance, ownership, confirmed flight, no pending swap, full
- * signature and linked-body checks before erase. Repeated success is idempotent.
- * Accepted/completed/failed events and counters are independent of flight FWU.
- */
-int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
-			    const struct kfsw_command_source *source,
-			    struct kfsw_fwu_status *status);
-#endif
+/** Discard any owner's stage. Refuses activated images, pending swaps and readers. */
+int kfsw_fwu_discard_staged(void);
 
 /**
  * @brief Acquire or resume the canonical writer, returning an atomic snapshot.
@@ -193,7 +188,12 @@ int kfsw_fwu_session_write(const struct kfsw_fwu_handle *handle, uint32_t offset
 /** Flush and check exactly the stored image bytes against CRC and optional SHA-256. */
 int kfsw_fwu_session_verify(const struct kfsw_fwu_handle *handle, struct kfsw_fwu_status *status);
 
-/** Offer an explicitly VERIFIED image; READY replay does not schedule again. */
+/** Activate a complete verified stage matching size and CRC, rereading stored bytes.
+ * Caller must authorize the command PIN first. Golden retains confirmed-flight checks.
+ */
+int kfsw_fwu_activate_bound(bool golden, uint32_t size, uint32_t crc32);
+
+/** Local session activation; remote transports must use the PIN command. */
 int kfsw_fwu_session_activate(const struct kfsw_fwu_handle *handle, struct kfsw_fwu_status *status);
 
 /** Erase this owned transfer; retain identity on failure and a tombstone on success. */

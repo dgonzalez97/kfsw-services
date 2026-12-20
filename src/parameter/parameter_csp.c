@@ -353,13 +353,6 @@ static int push_allowed(csp_packet_t *packet)
 	const struct kfsw_param_entry *fallible = NULL;
 	union kfsw_param_scalar proposed = {0};
 	bool response;
-	bool authorized = false;
-	const struct kfsw_command_source source = {
-		.node = packet->id.src,
-		.via_csp = true,
-		.authenticated = (packet->id.flags & CSP_FHMAC) != 0U,
-		.interface = kfsw_csp_packet_ingress(packet),
-	};
 
 	if (packet->length < 2U) {
 		return -EINVAL;
@@ -455,12 +448,8 @@ static int push_allowed(csp_packet_t *packet)
 			if (response) {
 				return -EINVAL;
 			}
-			if (!authorized && (entry->info.flags & KFSW_PARAM_FLAG_ACTIVATION) != 0U) {
-				if (kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, &source) !=
-				    0) {
-					return -EACCES;
-				}
-				authorized = true;
+			if ((entry->info.flags & KFSW_PARAM_FLAG_PIN) != 0U) {
+				return -EACCES;
 			}
 			if (kfsw_param_validate_entry(entry, &value) != 0) {
 				kfsw_log_warning("Remote parameter '%s' refused", param->name);

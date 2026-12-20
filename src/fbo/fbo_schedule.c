@@ -179,13 +179,16 @@ static int build(char *text, char storage[][KFSW_COMMAND_MAX_TEXT_SIZE + 1U],
 static uint32_t content_hash(uint8_t kind, int64_t when, uint16_t node, const char *line)
 {
 	uint8_t header[13];
+	char masked[KFSW_FBO_SCHEDULE_LINE_MAX + 5U];
+
+	(void)kfsw_command_mask_line(line, masked, sizeof(masked));
 
 	header[0] = kind;
 	sys_put_be64((uint64_t)when, &header[1]);
 	sys_put_be16(node, &header[9]);
 	sys_put_be16(0U, &header[11]);
-	return crc32_ieee_update(crc32_ieee(header, sizeof(header)), (const uint8_t *)line,
-				 strlen(line));
+	return crc32_ieee_update(crc32_ieee(header, sizeof(header)), (const uint8_t *)masked,
+				 strlen(masked));
 }
 
 /* Hash of the queue content, slot order, so the ground can address it. */
@@ -241,7 +244,7 @@ static int decode(const uint8_t *in)
 		return -EBADMSG;
 	}
 	if ((in[FIELD_KIND] > KFSW_FBO_TIME_ABSOLUTE) ||
-	    (in[FIELD_STATUS] > KFSW_FBO_ENTRY_DROPPED)) {
+	    (in[FIELD_STATUS] > KFSW_FBO_ENTRY_DEFERRED)) {
 		return -EBADMSG;
 	}
 	if ((line[0] == '\0') || (memchr(line, '\0', KFSW_FBO_SCHEDULE_LINE_MAX) == NULL)) {
@@ -387,6 +390,10 @@ static bool settle_after_reset(void)
 		if (!slots[index].used) {
 			continue;
 		}
+		entry->content_hash = content_hash(
+			entry->kind,
+			entry->kind == KFSW_FBO_TIME_RELATIVE ? entry->delay_s : entry->due_utc,
+			entry->node, entry->line);
 		if (entry->status == KFSW_FBO_ENTRY_RUNNING) {
 			/* Its command may have taken effect, so it is never released again. */
 			entry->status = KFSW_FBO_ENTRY_FAILED;
@@ -541,11 +548,15 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	for (size_t slot = 0U; slot < ARRAY_SIZE(slots); slot++) {
 		const struct kfsw_fbo_schedule_entry *entry = &slots[slot].entry;
 
+		char stored[KFSW_FBO_SCHEDULE_LINE_MAX + 5U];
+		char incoming[KFSW_FBO_SCHEDULE_LINE_MAX + 5U];
+		(void)kfsw_command_mask_line(entry->line, stored, sizeof(stored));
+		(void)kfsw_command_mask_line(line, incoming, sizeof(incoming));
 		if (live(&slots[slot]) && (entry->content_hash == hash) &&
 		    (entry->kind == (uint8_t)kind) && (entry->node == node) &&
 		    ((kind == KFSW_FBO_TIME_RELATIVE) ? ((int64_t)entry->delay_s == when)
 						      : (entry->due_utc == when)) &&
-		    (strcmp(entry->line, line) == 0)) {
+		    (strcmp(stored, incoming) == 0)) {
 			*index = (uint16_t)slot;
 			k_mutex_unlock(&queue_lock);
 			return -EEXIST;
@@ -589,7 +600,8 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	k_mutex_unlock(&queue_lock);
 
 	k_sem_give(&wake);
-	kfsw_log_info("FBO: entry %u scheduled, %s, queue 0x%08x", *index, line, added_hash);
+	kfsw_log_info("FBO: entry %u scheduled, command %u, queue 0x%08x", *index, info.id,
+		      added_hash);
 	return 0;
 }
 
@@ -690,6 +702,8 @@ int kfsw_fbo_schedule_get_entry(uint16_t index, struct kfsw_fbo_schedule_entry *
 		return -ENOENT;
 	}
 	*entry = slots[index].entry;
+	(void)kfsw_command_mask_line(slots[index].entry.line, entry->line, sizeof(entry->line));
+
 	entry->remaining_s =
 		remaining(&slots[index], (int64_t)kfsw_time_monotonic_ms(), utc_ok, utc);
 	k_mutex_unlock(&queue_lock);
@@ -755,6 +769,9 @@ int kfsw_fbo_schedule_get_status(struct kfsw_fbo_schedule_status *status)
 			break;
 		case KFSW_FBO_ENTRY_OVERDUE:
 			status->overdue++;
+			break;
+		case KFSW_FBO_ENTRY_DEFERRED:
+			status->deferred++;
 			break;
 		case KFSW_FBO_ENTRY_DROPPED:
 			status->dropped++;
@@ -825,7 +842,13 @@ static void release(struct kfsw_fbo_schedule_entry *entry)
 	int outcome;
 
 	kfsw_fbo_note(KFSW_FBO_EVENT_RELEASED, KFSW_EVENT_INFO, (uint16_t)index);
-	invoke(entry, &outcome, &result);
+	for (unsigned int attempt = 0U;; attempt++) {
+		invoke(entry, &outcome, &result);
+		if (!kfsw_command_is_pin_cooldown(&result) || attempt == 2U) {
+			break;
+		}
+		k_sleep(K_MSEC(1000));
+	}
 
 	k_mutex_lock(&queue_lock, K_FOREVER);
 	slots[index].entry.result = outcome;
@@ -836,7 +859,11 @@ static void release(struct kfsw_fbo_schedule_entry *entry)
 	 * failed entry is never released again by the scheduler itself. */
 	failed = (outcome != 0) ||
 		 ((result.status != KFSW_COMMAND_OK) && (result.status != KFSW_COMMAND_ACCEPTED));
-	if (failed) {
+	if (kfsw_command_is_pin_cooldown(&result)) {
+		slots[index].entry.status = KFSW_FBO_ENTRY_DEFERRED;
+		failed = false;
+		kfsw_log_warning("FBO: entry %u deferred; resubmit manually", (unsigned int)index);
+	} else if (failed) {
 		slots[index].entry.status = KFSW_FBO_ENTRY_FAILED;
 		last_error = outcome;
 	} else {
@@ -846,10 +873,11 @@ static void release(struct kfsw_fbo_schedule_entry *entry)
 	(void)save();
 	k_mutex_unlock(&queue_lock);
 	if (failed) {
-		kfsw_log_error("FBO: entry %u released %s and failed (%d)", (unsigned int)index,
-			       entry->line, outcome);
+		kfsw_log_error("FBO: entry %u released command %u and failed (%d)",
+			       (unsigned int)index, entry->command_id, outcome);
 	} else {
-		kfsw_log_info("FBO: entry %u released %s", (unsigned int)index, entry->line);
+		kfsw_log_info("FBO: entry %u released command %u", (unsigned int)index,
+			      entry->command_id);
 	}
 }
 

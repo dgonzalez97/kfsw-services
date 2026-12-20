@@ -607,6 +607,10 @@ int kfsw_limits_load(const char *name)
 
 static bool release(const struct kfsw_limits_rule *rule)
 {
+	char command[KFSW_COMMAND_MAX_TEXT_SIZE + 1U];
+	size_t length = MIN(strcspn(rule->action, " \t"), sizeof(command) - 1U);
+	memcpy(command, rule->action, length);
+	command[length] = '\0';
 	uint8_t payload[3];
 	uint16_t slot;
 	int result = kfsw_fbo_schedule_add(KFSW_FBO_TIME_RELATIVE, LIMITS_RELEASE_DELAY_S,
@@ -619,7 +623,7 @@ static bool release(const struct kfsw_limits_rule *rule)
 	if (result != 0) {
 		note_failure();
 		kfsw_log_warning("Limits: rule %u could not release '%s' (%d)", rule->index,
-				 rule->action, result);
+				 command, result);
 		return false;
 	}
 
@@ -632,7 +636,7 @@ static bool release(const struct kfsw_limits_rule *rule)
 	kfsw_log_write_evidence(KFSW_LOG_MODULE, 2U, KFSW_LOG_FAULT,
 				"Limits: rule %u fired, %s %s %s, releasing '%s' on node %u",
 				rule->index, rule->parameter, kfsw_limits_cmp_text(rule->cmp),
-				rule->bound_text, rule->action, rule->node);
+				rule->bound_text, command, rule->node);
 	payload[0] = rule->index;
 	sys_put_be16(rule->node, &payload[1]);
 	kfsw_event_emit(KFSW_EVENT_SOURCE_LIMITS, KFSW_EVENT_LIMITS_FIRED, KFSW_EVENT_WARNING,

@@ -2,6 +2,14 @@ menu "K-FSW services"
 
 rsource "Kconfig.warm"
 
+config KFSW_NODE_PIN
+ string "Node authorization PIN"
+ default "0000"
+ help
+   Exactly four decimal digits, checked by the acting node. Changing the
+   PIN requires a new firmware image. Never expose it in diagnostics.
+
+
 config KFSW_AUTHORITY_GROUND_NODE
  int "Trusted ground CSP source node"
  range 1 16382
@@ -17,42 +25,6 @@ config KFSW_AUTHORITY_OBC_NODE
  help
    PROVISIONAL node 1 must be replaced with the mission OBC node in the
    profile. Only explicitly listed ingress interfaces grant authority.
-
-config KFSW_AUTHORITY_IRREVERSIBLE
- string "Other irreversible commands ingress allowlist"
- default "shell,ground@CAN,ground@KISS,ground@ZMQ,obc@CAN"
- help
-   Up to eight comma-separated rules, at most 159 bytes total. A rule is
-   shell, ground@INTERFACE, obc@INTERFACE or NODE@INTERFACE (decimal NODE).
-   Interface names match exactly and have at most 15 bytes. Empty denies
-   all. Malformed rules deny the entire class. Default ground links are
-   PROVISIONAL CAN, KISS and ZMQ; OBC is CAN only. LOOP is refused.
-   Bench exceptions must be explicit profile configuration, e.g. 30@LOOP.
-   No runtime override exists. Packet authentication remains separate.
-
-config KFSW_AUTHORITY_REBOOT
- string "Reboot ingress allowlist"
- default "shell,ground@CAN,ground@KISS,ground@ZMQ,obc@CAN"
- help
-   Up to eight comma-separated rules, at most 159 bytes total. A rule is
-   shell, ground@INTERFACE, obc@INTERFACE or NODE@INTERFACE (decimal NODE).
-   Interface names match exactly and have at most 15 bytes. Empty denies
-   all. Malformed rules deny the entire class. Default ground links are
-   PROVISIONAL CAN, KISS and ZMQ; OBC is CAN only. LOOP is refused.
-   Bench exceptions must be explicit profile configuration, e.g. 30@LOOP.
-   No runtime override exists. Packet authentication remains separate.
-
-config KFSW_AUTHORITY_ACTIVATION
- string "Image activation ingress allowlist"
- default "shell,ground@CAN,ground@KISS,ground@ZMQ,obc@CAN"
- help
-   Up to eight comma-separated rules, at most 159 bytes total. A rule is
-   shell, ground@INTERFACE, obc@INTERFACE or NODE@INTERFACE (decimal NODE).
-   Interface names match exactly and have at most 15 bytes. Empty denies
-   all. Malformed rules deny the entire class. Default ground links are
-   PROVISIONAL CAN, KISS and ZMQ; OBC is CAN only. LOOP is refused.
-   Bench exceptions must be explicit profile configuration, e.g. 30@LOOP.
-   No runtime override exists. Packet authentication remains separate.
 
 config KFSW_AUTHORITY_TABLE
  string "Table adoption ingress allowlist"
@@ -502,12 +474,20 @@ config KFSW_COMMAND
 
 if KFSW_COMMAND
 
+config KFSW_FTP_PROTECTED_READ
+	bool "Require a PIN grant for sensitive FTP downloads"
+	depends on KFSW_FTP && KFSW_COMMAND
+	default n
+	help
+	  Protect firmware, procedures and limits downloads with a volatile
+	  five minute grant for one source node, opened by ftp_unlock.
+
 config KFSW_COMMAND_MAX_COMMANDS
 	int "Maximum registered commands"
 	range 4 64
-	default 16
+	default 19
 	help
-	  Bounds the static registry. Startup fails if the composed definition
+	  Bounds the static registry; protected FTP reads reserve one extra slot. Startup fails if the composed definition
 	  sets exceed this count.
 
 config KFSW_COMMAND_ADMISSION_MS

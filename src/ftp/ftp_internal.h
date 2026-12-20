@@ -123,6 +123,9 @@ struct kfsw_ftp_transfer {
 	uint32_t source_offset;
 	uint32_t gap_ms;
 	bool server;
+#if CONFIG_KFSW_FTP_PROTECTED_READ
+	bool protected_read;
+#endif
 	/* True when this upload goes to the firmware update slot instead of a file.
 	 */
 	bool firmware;

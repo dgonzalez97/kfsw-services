@@ -210,7 +210,7 @@ int kfsw_ftp_remove(uint16_t node, const char *path);
  * An interrupted transfer leaves a partial file on the receiving node, and the
  * next call for the same file continues from it instead of starting again. The
  * partial is only continued when it belongs to this same content.
- * Firmware PUT requires activation authority and is not resumed. A lost final
+ * Firmware PUT stages and verifies without activation and is not resumed. A lost final
  * firmware receipt returns -EINPROGRESS (outcome-unknown); reconcile boot/image
  * state before a new operation. No automatic retry is performed.
  */
@@ -235,6 +235,16 @@ int kfsw_ftp_get(uint16_t node, const char *remote_path, const char *local_path,
 
 /** File-transfer counters and settings. */
 extern const struct kfsw_param_definition_set kfsw_ftp_param_definitions;
+#endif
+
+/** Wire identifier of the optional sensitive-download grant command. */
+#define KFSW_COMMAND_ID_FTP_UNLOCK 17U
+
+#if CONFIG_KFSW_FTP_PROTECTED_READ
+/** Grant sensitive downloads to this source node for five minutes; replaces prior grant. */
+void kfsw_ftp_unlock(uint16_t node);
+/** Check a resolved, canonical path against the volatile source-node grant. */
+bool kfsw_ftp_read_allowed(uint16_t node, const char *path);
 #endif
 
 #ifdef __cplusplus

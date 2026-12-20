@@ -221,7 +221,7 @@ static const struct kfsw_param_definition boot_param_definitions[] = {
 		.offset = 0x2bU,
 		.type = KFSW_PARAM_U8,
 		.flags = KFSW_PARAM_FLAG_PERSISTENT | KFSW_PARAM_FLAG_OWNER_STORE |
-			 KFSW_PARAM_FLAG_ACTIVATION,
+			 KFSW_PARAM_FLAG_PIN,
 		.name = "boot_attempts_left",
 		.description = "Attempts remaining; ground writes persist in early flash",
 		.value = &boot_attempts_left,
@@ -233,7 +233,7 @@ static const struct kfsw_param_definition boot_param_definitions[] = {
 		.offset = 0x3cU,
 		.type = KFSW_PARAM_U8,
 		.flags = KFSW_PARAM_FLAG_PERSISTENT | KFSW_PARAM_FLAG_OWNER_STORE |
-			 KFSW_PARAM_FLAG_ACTIVATION,
+			 KFSW_PARAM_FLAG_PIN,
 		.name = "boot_attempts_max",
 		.description = "Boot attempt limit: 3, 5 or 10; raising never refills",
 		.value = &boot_attempts_max,
@@ -350,8 +350,7 @@ static const struct kfsw_param_definition boot_param_definitions[] = {
 	{
 		.offset = 0x28U,
 		.type = KFSW_PARAM_U8,
-		.flags = KFSW_PARAM_FLAG_CONFIGURATION | KFSW_PARAM_FLAG_LIVE |
-			 KFSW_PARAM_FLAG_ACTIVATION,
+		.flags = KFSW_PARAM_FLAG_CONFIGURATION | KFSW_PARAM_FLAG_LIVE | KFSW_PARAM_FLAG_PIN,
 		.name = "boot_confirmed",
 		.description = "Mark the running image good; can only be set, never cleared",
 		.value = &boot_confirmed,

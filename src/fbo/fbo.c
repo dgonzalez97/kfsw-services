@@ -42,6 +42,7 @@ struct line {
 };
 
 static struct kfsw_fbo_status status;
+static bool line_deferred;
 static K_MUTEX_DEFINE(lock);
 static bool initialized;
 static atomic_t stop_requested;
@@ -158,11 +159,24 @@ static int run_command_line(char **tokens, size_t count)
 		}
 	}
 
-	outcome = kfsw_command_invoke(tokens[0], args, arg_count, &result);
+	for (unsigned int attempt = 0U;; attempt++) {
+		outcome = kfsw_command_invoke(tokens[0], args, arg_count, &result);
+		if (!kfsw_command_is_pin_cooldown(&result)) {
+			break;
+		}
+		if (attempt == 2U) {
+			line_deferred = true;
+			return -EAGAIN;
+		}
+		if (k_sem_take(&cancel, K_MSEC(1000)) == 0) {
+			return -ECANCELED;
+		}
+	}
 	if (outcome != 0) {
 		return outcome;
 	}
-	return (result.status == KFSW_COMMAND_OK) ? 0 : -EIO;
+	return (result.status == KFSW_COMMAND_OK || result.status == KFSW_COMMAND_ACCEPTED) ? 0
+											    : -EIO;
 }
 
 /*
@@ -416,11 +430,18 @@ static int run_procedure(const char *name)
 			kfsw_fbo_count_skipped(line_number);
 			continue;
 		}
+		line_deferred = false;
 		if (result == 0) {
 			result = run_line(&current.text[index], &skip_next, &stop_on_error);
 		}
-		kfsw_fbo_count_line(line_number, result);
+		kfsw_fbo_count_line(line_number, line_deferred ? 0 : result);
 		account_for_others(line_number, &intrusions, &refusals);
+		if (line_deferred) {
+			kfsw_log_warning("FBO: %s line %u deferred; resubmit manually", name,
+					 line_number);
+			outcome = result;
+			break;
+		}
 		if (result != 0) {
 			kfsw_log_error("FBO: %s line %u failed (%d)", name, line_number, result);
 			kfsw_fbo_note(KFSW_FBO_EVENT_LINE_FAILED, KFSW_EVENT_ERROR, line_number);
@@ -459,6 +480,7 @@ static void fbo_thread(void *arg1, void *arg2, void *arg3)
 
 		k_mutex_lock(&lock, K_FOREVER);
 		status.last_result = result;
+		status.deferred = line_deferred;
 		status.running = false;
 		atomic_set(&stop_requested, 0);
 		k_sem_reset(&cancel);
@@ -574,6 +596,8 @@ int kfsw_fbo_run(const char *name)
 	strcpy(requested, name);
 	strcpy(status.name, name);
 	status.running = true;
+	status.deferred = false;
+	line_deferred = false;
 	status.line = 0U;
 	status.runs++;
 	k_mutex_unlock(&lock);

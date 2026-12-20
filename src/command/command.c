@@ -13,6 +13,7 @@
 #include <zephyr/sys/util.h>
 
 #include <kfsw/services/command.h>
+#include <kfsw/platform/time.h>
 #if CONFIG_KFSW_EVENT
 #include <kfsw/services/event.h>
 #endif
@@ -21,13 +22,15 @@
 
 /* The registry: definition sets checked once at startup and then fixed. */
 
-static const struct kfsw_command_definition *registry[CONFIG_KFSW_COMMAND_MAX_COMMANDS];
+static const struct kfsw_command_definition
+	*registry[CONFIG_KFSW_COMMAND_MAX_COMMANDS + IS_ENABLED(CONFIG_KFSW_FTP_PROTECTED_READ)];
 static size_t registry_count;
 static bool registry_ready;
 
 /* Handlers share state and must remain serialized across command definitions. */
 K_MUTEX_DEFINE(command_lock);
 static atomic_ptr_t running_command;
+static uint64_t pin_retry_after;
 
 /*
  * The claim. Held by one thread across a sequence of invocations, and read on
@@ -90,6 +93,10 @@ static int validate_definition(const struct kfsw_command_definition *definition)
 		return -E2BIG;
 	}
 	if ((definition->arg_count != 0U) && (definition->arg_types == NULL)) {
+		return -EINVAL;
+	}
+	if ((definition->flags & KFSW_COMMAND_FLAG_PIN) != 0U &&
+	    (definition->arg_count == 0U || definition->arg_types[0] != KFSW_COMMAND_TYPE_TEXT)) {
 		return -EINVAL;
 	}
 	/* Bounded check without strnlen, which the minimal libc does not provide. */
@@ -252,7 +259,7 @@ static enum kfsw_command_status check_arguments(const struct kfsw_command_defini
 						const struct kfsw_command_arg *args,
 						size_t arg_count)
 {
-	if (arg_count != definition->arg_count) {
+	if (arg_count != definition->arg_count || (arg_count != 0U && args == NULL)) {
 		return KFSW_COMMAND_INVALID_ARGUMENT;
 	}
 	for (size_t index = 0U; index < arg_count; index++) {
@@ -388,6 +395,34 @@ int kfsw_command_claim_get(struct kfsw_command_claim_state *state)
 	return 0;
 }
 
+/* Caller holds command_lock. Failed attempts share one deadline across commands. */
+static bool pin_allowed(const struct kfsw_command_arg *args, size_t count)
+{
+	char supplied[4] = {0};
+	uint8_t difference = 0U;
+	size_t length = 0U;
+	uint64_t now = kfsw_time_monotonic_ms();
+
+	if (count != 0U && args != NULL && args[0].type == KFSW_COMMAND_TYPE_TEXT &&
+	    args[0].value.text != NULL) {
+		while (length < sizeof(supplied) && args[0].value.text[length] != '\0') {
+			supplied[length] = args[0].value.text[length];
+			length++;
+		}
+		if (length == sizeof(supplied) && args[0].value.text[length] != '\0') {
+			difference = 1U;
+		}
+	}
+	difference |= (uint8_t)(length ^ sizeof(supplied));
+	for (size_t i = 0U; i < sizeof(supplied); i++) {
+		difference |= (uint8_t)(supplied[i] ^ CONFIG_KFSW_NODE_PIN[i]);
+	}
+	if (difference != 0U) {
+		pin_retry_after = now + 1000U;
+	}
+	return difference == 0U;
+}
+
 static int dispatch(const struct kfsw_command_definition *definition,
 		    const struct kfsw_command_arg *args, size_t arg_count,
 		    const struct kfsw_command_source *source, struct kfsw_command_result *result)
@@ -405,17 +440,18 @@ static int dispatch(const struct kfsw_command_definition *definition,
 		record_outcome(KFSW_EVENT_COMMAND_UNKNOWN, 0U, source, result->status);
 		return -ENOENT;
 	}
+	result->status = check_arguments(definition, args, arg_count);
+	if (result->status != KFSW_COMMAND_OK) {
+		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
+		return -EINVAL;
+	}
 	if ((definition->flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) != 0U &&
+	    (definition->flags & KFSW_COMMAND_FLAG_PIN) == 0U &&
 	    kfsw_authority_check(definition->authority, definition->id, source) != 0) {
 		result->status = KFSW_COMMAND_DENIED;
 		strcpy(result->detail, "ingress authority refused");
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
 		return -EACCES;
-	}
-	result->status = check_arguments(definition, args, arg_count);
-	if (result->status != KFSW_COMMAND_OK) {
-		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
-		return -EINVAL;
 	}
 	if (check_claim(definition, result, false) != 0) {
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
@@ -431,6 +467,23 @@ static int dispatch(const struct kfsw_command_definition *definition,
 			       (running != NULL) ? running->name : "another command");
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
 		return -EBUSY;
+	}
+
+	if ((definition->flags & KFSW_COMMAND_FLAG_PIN) != 0U &&
+	    kfsw_time_monotonic_ms() < pin_retry_after) {
+		k_mutex_unlock(&command_lock);
+		result->status = KFSW_COMMAND_BUSY;
+		strcpy(result->detail, "PIN cooldown");
+		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
+		return -EBUSY;
+	}
+	if ((definition->flags & KFSW_COMMAND_FLAG_PIN) != 0U && !pin_allowed(args, arg_count)) {
+		k_mutex_unlock(&command_lock);
+		result->status = KFSW_COMMAND_DENIED;
+		kfsw_authority_count_refusal();
+		strcpy(result->detail, "authorization refused");
+		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
+		return -EACCES;
 	}
 	if (check_claim(definition, result, true) != 0) {
 		k_mutex_unlock(&command_lock);
@@ -592,4 +645,52 @@ const char *kfsw_command_status_name(enum kfsw_command_status status)
 	default:
 		return "failed";
 	}
+}
+
+int kfsw_command_mask_line(const char *line, char *out, size_t capacity)
+{
+	char name[KFSW_COMMAND_MAX_TEXT_SIZE + 1U];
+	struct kfsw_command_info info;
+	const char *tail;
+	size_t length;
+	int written;
+
+	if (line == NULL || out == NULL || capacity == 0U) {
+		return -EINVAL;
+	}
+	line += strspn(line, " \t");
+	length = strcspn(line, " \t");
+	if (length == 0U || length >= sizeof(name)) {
+		written = snprintf(out, capacity, "****");
+	} else {
+		memcpy(name, line, length);
+		name[length] = '\0';
+		if (kfsw_command_find(name, &info) != 0) {
+			written = snprintf(out, capacity, "%s ****", name);
+		} else if ((info.flags & KFSW_COMMAND_FLAG_PIN) == 0U) {
+			written = snprintf(out, capacity, "%s", line);
+		} else {
+			tail = line + length;
+			tail += strspn(tail, " \t");
+			if (*tail == '\'' || *tail == '"') {
+				char quote = *tail++;
+				while (*tail != '\0' && *tail != quote) {
+					tail++;
+				}
+				if (*tail == quote) {
+					tail++;
+				}
+			} else {
+				tail += strcspn(tail, " \t");
+			}
+			written = snprintf(out, capacity, "%s ****%s", name, tail);
+		}
+	}
+	return written < 0 || (size_t)written >= capacity ? -ENOSPC : 0;
+}
+
+bool kfsw_command_is_pin_cooldown(const struct kfsw_command_result *result)
+{
+	return result != NULL && result->status == KFSW_COMMAND_BUSY &&
+	       strcmp(result->detail, "PIN cooldown") == 0;
 }

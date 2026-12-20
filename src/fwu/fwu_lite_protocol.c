@@ -254,24 +254,9 @@ int kfsw_fwu_lite_handle_source(const struct kfsw_command_source *source,
 		result = kfsw_fwu_session_verify(&handle, &snapshot);
 		break;
 	case KFSW_FWU_LITE_OP_START_FLASHING:
-		result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, source);
-		if (result == 0) {
-			result = kfsw_fwu_session_activate(&handle, &snapshot);
-			if (result == -ESTALE || result == -ENOENT) {
-				reply->status = KFSW_FWU_LITE_STATUS_OUTCOME_UNKNOWN;
-				goto done;
-			}
-		}
-		break;
-#if CONFIG_KFSW_GOLDEN_UPDATE
 	case KFSW_FWU_LITE_OP_GOLDEN:
-		/* -ESTALE and -ENOENT are refused before Golden is erased, so they are
-		 * definite (STALE / NOT_FOUND), not outcome-unknown: the client may retry
-		 * with a fresh handle. A lost reply during the erase window remains the
-		 * unknown case on the client side. */
-		result = kfsw_fwu_session_golden(&handle, source, &snapshot);
+		result = -EACCES;
 		break;
-#endif
 	case KFSW_FWU_LITE_OP_ABORT:
 		result = kfsw_fwu_session_abort(&handle, &snapshot);
 		break;

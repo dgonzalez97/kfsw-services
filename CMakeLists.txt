@@ -1,3 +1,7 @@
+if(NOT CONFIG_KFSW_NODE_PIN MATCHES "^[0-9][0-9][0-9][0-9]$")
+    message(FATAL_ERROR "KFSW_NODE_PIN must contain exactly four decimal digits")
+endif()
+
 set(kfsw_services_sources
     src/command/authority.c
     src/boot.c

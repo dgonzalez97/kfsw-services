@@ -55,6 +55,7 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache,
 		return;
 	}
 	if (kfsw_command_is_irreversible(request->command_id, &info) &&
+	    (info.flags & KFSW_COMMAND_FLAG_PIN) == 0U &&
 	    kfsw_authority_check(info.authority, info.id, source) != 0) {
 		result->status = KFSW_COMMAND_DENIED;
 		strcpy(result->detail, "ingress authority refused");
