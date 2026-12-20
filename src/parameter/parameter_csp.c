@@ -25,6 +25,7 @@
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_PARAM
 #include <kfsw/services/log.h>
 #include <kfsw/services/parameter.h>
+#include <kfsw/services/authority.h>
 
 #include "parameter_internal.h"
 
@@ -341,7 +342,7 @@ static void fill_info(const param_t *param, struct kfsw_param_info *info)
 	info->read_only = (param->mask & PM_READONLY) != 0U;
 }
 
-static bool push_allowed(csp_packet_t *packet)
+static int push_allowed(csp_packet_t *packet)
 {
 	param_queue_t queue = {0};
 	mpack_reader_t reader;
@@ -352,9 +353,16 @@ static bool push_allowed(csp_packet_t *packet)
 	const struct kfsw_param_entry *fallible = NULL;
 	union kfsw_param_scalar proposed = {0};
 	bool response;
+	bool authorized = false;
+	const struct kfsw_command_source source = {
+		.node = packet->id.src,
+		.via_csp = true,
+		.authenticated = (packet->id.flags & CSP_FHMAC) != 0U,
+		.interface = kfsw_csp_packet_ingress(packet),
+	};
 
 	if (packet->length < 2U) {
-		return false;
+		return -EINVAL;
 	}
 
 	switch (packet->data[0]) {
@@ -368,7 +376,7 @@ static bool push_allowed(csp_packet_t *packet)
 		break;
 	case PARAM_PUSH_REQUEST_V2_HWID:
 		if (packet->length < (2U + sizeof(uint32_t))) {
-			return false;
+			return -EINVAL;
 		}
 		uint32_t hwid;
 		__attribute__((weak)) int serial_get(void);
@@ -376,12 +384,12 @@ static bool push_allowed(csp_packet_t *packet)
 		memcpy(&hwid, &packet->data[packet->length - sizeof(hwid)], sizeof(hwid));
 		if ((serial_get != NULL) && (hwid != (uint32_t)serial_get()) &&
 		    (hwid != KFSW_PARAM_HWID_ANY)) {
-			return false;
+			return -EINVAL;
 		}
 		version = 2;
 		break;
 	default:
-		return true;
+		return 0;
 	}
 
 	response =
@@ -409,13 +417,13 @@ static bool push_allowed(csp_packet_t *packet)
 			if (mpack_reader_error(&peek) != mpack_ok ||
 			    (first && (header & BIT(14)) == 0U) || (header & BIT(10)) != 0U ||
 			    ((header & BIT(11)) != 0U && (header & BIT(13)) == 0U)) {
-				return false;
+				return -EINVAL;
 			}
 		}
 		param_deserialize_id(&reader, &id, &node, &timestamp, &offset, &queue);
 		first = false;
 		if (mpack_reader_error(&reader) != mpack_ok) {
-			return false;
+			return -EINVAL;
 		}
 
 		/* Match param_queue_apply(), including cached responses from a peer. */
@@ -423,33 +431,40 @@ static bool push_allowed(csp_packet_t *packet)
 		if ((param == NULL) ||
 		    ((param->mask & (PM_READONLY | KFSW_PARAM_FLAG_LOCAL_ONLY)) != 0U) ||
 		    (offset < -1) || (offset > 0)) {
-			return false;
+			return -EINVAL;
 		}
 
 		bool array = mpack_peek_tag(&reader).type == mpack_type_array;
 
 		if (array && mpack_expect_array(&reader) != 1U) {
-			return false;
+			return -EINVAL;
 		}
 		if (decode_value(&reader, param, &value) != 0) {
-			return false;
+			return -EINVAL;
 		}
 		if (array) {
 			mpack_done_array(&reader);
 		}
 		if (mpack_reader_error(&reader) != mpack_ok) {
-			return false;
+			return -EINVAL;
 		}
 		count++;
 		if (*param->node == node_self) {
 			const struct kfsw_param_entry *entry = kfsw_param_find_id(param->id);
 
 			if (response) {
-				return false;
+				return -EINVAL;
+			}
+			if (!authorized && (entry->info.flags & KFSW_PARAM_FLAG_ACTIVATION) != 0U) {
+				if (kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, &source) !=
+				    0) {
+					return -EACCES;
+				}
+				authorized = true;
 			}
 			if (kfsw_param_validate_entry(entry, &value) != 0) {
 				kfsw_log_warning("Remote parameter '%s' refused", param->name);
-				return false;
+				return -EINVAL;
 			}
 			if (entry->definition->apply != NULL) {
 				fallible = entry;
@@ -462,17 +477,17 @@ static bool push_allowed(csp_packet_t *packet)
 		if (count != 1U) {
 			kfsw_log_warning("Remote parameter '%s' requires a standalone write",
 					 fallible->info.name);
-			return false;
+			return -EINVAL;
 		}
 		int result = fallible->definition->apply(&proposed);
 
 		if (result != 0) {
 			kfsw_log_warning("Remote parameter '%s' application failed: %d",
 					 fallible->info.name, result);
-			return false;
+			return -EINVAL;
 		}
 	}
-	return true;
+	return 0;
 }
 
 BUILD_ASSERT(CONFIG_KFSW_PARAM_VALUE_PRIORITY > CONFIG_KFSW_CSP_ROUTER_PRIORITY,
@@ -499,7 +514,9 @@ static void serve_values(csp_packet_t *packet)
 	}
 
 	kfsw_param_table_lock();
-	if (push_allowed(packet)) {
+	int result = push_allowed(packet);
+
+	if (result == 0) {
 		/* PUSH must apply against the state its validators inspected. */
 		if (packet->data[0] == PARAM_PULL_REQUEST ||
 		    packet->data[0] == PARAM_PULL_REQUEST_V2 ||
@@ -508,6 +525,11 @@ static void serve_values(csp_packet_t *packet)
 			kfsw_param_sample_all();
 		}
 		param_serve(packet);
+	} else if (result == -EACCES && !(packet->data[1] & PARAM_FLAG_NOACK)) {
+		packet->data[0] = PARAM_PUSH_RESPONSE;
+		packet->data[1] = KFSW_PARAM_PUSH_DENIED;
+		packet->length = 2U;
+		csp_sendto_reply(packet, packet, CSP_O_SAME);
 	} else {
 		csp_buffer_free(packet);
 	}
@@ -515,7 +537,7 @@ static void serve_values(csp_packet_t *packet)
 #if CONFIG_KFSW_PARAM_PERSISTENCE
 	/* A remote write of a persistent value is saved like a local one: after the
 	   table lock is released, and only when autosave is on. */
-	if (kfsw_param_take_persistent_accepted() && kfsw_param_autosave_enabled()) {
+	if (result == 0 && kfsw_param_take_persistent_accepted() && kfsw_param_autosave_enabled()) {
 		int result = kfsw_param_persist_save();
 
 		if (result != 0) {
@@ -1541,8 +1563,11 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
 
 	packet = remaining == 0 ? NULL : csp_read(connection, remaining);
 	if (packet != NULL) {
-		if ((packet->length >= 2U) && (packet->data[0] == PARAM_PUSH_RESPONSE) &&
-		    ((packet->data[1] & PARAM_FLAG_END) != 0U)) {
+		if (packet->length == 2U && packet->data[0] == PARAM_PUSH_RESPONSE &&
+		    packet->data[1] == KFSW_PARAM_PUSH_DENIED) {
+			result = -EPERM;
+		} else if ((packet->length >= 2U) && (packet->data[0] == PARAM_PUSH_RESPONSE) &&
+			   ((packet->data[1] & PARAM_FLAG_END) != 0U)) {
 			result = 0;
 		} else {
 			result = -EBADMSG;

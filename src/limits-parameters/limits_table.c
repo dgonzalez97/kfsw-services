@@ -145,7 +145,8 @@ static const struct kfsw_param_definition limits_param_definitions[] = {
 	{
 		.offset = 0x02U,
 		.type = KFSW_PARAM_U8,
-		.flags = KFSW_PARAM_FLAG_PERSISTENT | KFSW_PARAM_FLAG_LIVE,
+		.flags = KFSW_PARAM_FLAG_PERSISTENT | KFSW_PARAM_FLAG_LIVE |
+			 KFSW_PARAM_FLAG_ACTIVATION,
 		.name = "limits_enabled",
 		.description = "0 stops the sweeps and keeps the loaded rules",
 		.value = &kfsw_limits_enabled,
