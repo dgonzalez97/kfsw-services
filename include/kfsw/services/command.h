@@ -273,7 +273,8 @@ int kfsw_command_invoke_id(uint16_t id, const struct kfsw_command_arg *args, siz
  * @param owner Short name of the holder, shown in a refusal and in status.
  * @retval 0 Claimed.
  * @retval -EINVAL @p owner is NULL, empty or longer than the limit.
- * @retval -EBUSY Another thread holds the claim.
+ * @retval -EBUSY Another thread holds the claim, or a running handler held
+ * admission longer than CONFIG_KFSW_COMMAND_ADMISSION_MS.
  */
 int kfsw_command_claim_acquire(enum kfsw_command_claim_mode mode, const char *owner);
 
