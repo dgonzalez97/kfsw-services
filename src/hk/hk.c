@@ -29,6 +29,8 @@ static bool restoring;
 static uint64_t config_revision;
 #if CONFIG_KFSW_HK_PERSISTENCE
 static bool save_blocked;
+static bool restore_pending;
+static uint64_t pending_revision;
 #endif
 static K_MUTEX_DEFINE(config_lock);
 static K_MUTEX_DEFINE(init_lock);
@@ -76,7 +78,7 @@ struct kfsw_hk_report *kfsw_hk_report_at(uint8_t report)
  * Wire width of a value, from its declaration, so every sample of a report has
  * the same layout. Shorter strings are padded.
  */
-static size_t entry_width(enum kfsw_param_type type, uint16_t array_size)
+size_t kfsw_hk_entry_width(enum kfsw_param_type type, uint16_t array_size)
 {
 	switch (type) {
 	case KFSW_PARAM_U8:
@@ -170,12 +172,13 @@ static bool match_width(const struct kfsw_param_info *info, void *context)
 	if (info->id != search->wanted) {
 		return true;
 	}
-	search->width = entry_width(info->type, info->array_size);
+	search->width = kfsw_hk_entry_width(info->type, info->array_size);
 	search->found = true;
 	return false;
 }
 
-static int entry_declared_width(const struct kfsw_hk_entry *entry, size_t *width)
+static int entry_declared_width(const struct kfsw_hk_entry *entry, const uint16_t *remote_width,
+				size_t *width)
 {
 	struct width_search search = {.wanted = entry->param_id};
 	int result;
@@ -188,10 +191,15 @@ static int entry_declared_width(const struct kfsw_hk_entry *entry, size_t *width
 		if (entry->node >= KFSW_CSP_BROADCAST_ADDRESS) {
 			return -EINVAL;
 		}
+		if (remote_width != NULL) {
+			*width = *remote_width;
+			return *remote_width != 0U ? 0 : -EAGAIN;
+		}
 		result = kfsw_param_remote_visit_until(entry->node, match_width, &search,
 						       (int64_t)kfsw_time_monotonic_ms() +
 							       CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS);
 #else
+		ARG_UNUSED(remote_width);
 		return -ENOTSUP;
 #endif
 	}
@@ -209,7 +217,7 @@ static int entry_declared_width(const struct kfsw_hk_entry *entry, size_t *width
 }
 
 int kfsw_hk_prepare_definition(uint8_t report, const struct kfsw_hk_entry *entries, size_t count,
-			       struct kfsw_hk_definition *definition)
+			       const uint16_t *remote_widths, struct kfsw_hk_definition *definition)
 {
 	size_t payload = 0U;
 	int result;
@@ -223,7 +231,12 @@ int kfsw_hk_prepare_definition(uint8_t report, const struct kfsw_hk_entry *entri
 	for (size_t index = 0U; index < count; index++) {
 		size_t width = 0U;
 
-		result = entry_declared_width(&entries[index], &width);
+		result = entry_declared_width(&entries[index],
+					      remote_widths != NULL ? &remote_widths[index] : NULL,
+					      &width);
+		if (result == -EAGAIN) {
+			return result;
+		}
 		if (result != 0) {
 			kfsw_log_warning("HK: report %u entry %u (node %u id 0x%04x): %d", report,
 					 (unsigned int)index, entries[index].node,
@@ -286,7 +299,7 @@ static int define_impl(uint8_t report, const struct kfsw_hk_entry *requested, si
 		return -E2BIG;
 	}
 	name_local_entries(requested, count, entries);
-	result = kfsw_hk_prepare_definition(report, entries, count, &definition);
+	result = kfsw_hk_prepare_definition(report, entries, count, NULL, &definition);
 	if (result != 0) {
 		return result;
 	}
@@ -929,6 +942,8 @@ int kfsw_hk_save(void)
 	}
 	kfsw_hk_lock();
 	save_blocked = false;
+	/* The operator replaces the file, so there is nothing left to finish. */
+	restore_pending = false;
 	kfsw_hk_unlock();
 	return kfsw_hk_persist_save();
 }
@@ -941,12 +956,27 @@ void kfsw_hk_restore_begin(void)
 	kfsw_hk_unlock();
 }
 
+bool kfsw_hk_restore_pending(void)
+{
+	bool pending;
+
+	kfsw_hk_lock();
+	pending = restore_pending && config_revision == pending_revision;
+	kfsw_hk_unlock();
+	return pending;
+}
+
+/* -EAGAIN keeps the file for the HK thread; -ECANCELED leaves the state alone. */
 void kfsw_hk_restore_end(int result)
 {
 	kfsw_hk_lock();
-	stats.last_load_error = result == -ENOENT ? 0 : result;
-	save_blocked = result != 0 && result != -ENOENT;
-	stats.settings_dirty = save_blocked;
+	restore_pending = result == -EAGAIN;
+	pending_revision = config_revision;
+	if (result != -ECANCELED) {
+		stats.last_load_error = result == -ENOENT ? 0 : result;
+		save_blocked = result != 0 && result != -ENOENT;
+		stats.settings_dirty = save_blocked;
+	}
 	if (result == 0) {
 		config_revision++;
 		stats.settings_dirty = false;

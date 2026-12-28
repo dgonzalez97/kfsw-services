@@ -32,7 +32,8 @@
 #define KFSW_HK_PERSIST_TEMP_PATH KFSW_HK_PERSIST_DIRECTORY "/reports.tmp"
 #define KFSW_HK_PERSIST_MAGIC "KHKR"
 #define KFSW_HK_PERSIST_MAGIC_SIZE 4U
-#define KFSW_HK_PERSIST_VERSION 3U
+#define KFSW_HK_PERSIST_VERSION 4U
+#define KFSW_HK_PERSIST_VERSION_LOCAL 3U
 #define KFSW_HK_PERSIST_HEADER_SIZE 12U
 #define KFSW_HK_PERSIST_CRC_OFFSET 8U
 
@@ -42,11 +43,16 @@
  *
  * Version 2 added the store interval and the beacon fields. Version 1 files
  * are still read. Version 3 adds class; older definitions default to class 4.
+ *
+ * Version 4 adds the value's width, 2 bytes, to every entry, so that a restart
+ * needs no other node. It is written only when a report names another node;
+ * otherwise the file stays version 3, which an older image still reads.
  */
 #define KFSW_HK_PERSIST_REPORT_HEADER_V1 6U
 #define KFSW_HK_PERSIST_REPORT_HEADER_V2 16U
 #define KFSW_HK_PERSIST_REPORT_HEADER 17U
-#define KFSW_HK_PERSIST_ENTRY_SIZE 4U
+#define KFSW_HK_PERSIST_ENTRY_SIZE_V3 4U
+#define KFSW_HK_PERSIST_ENTRY_SIZE 6U
 #define KFSW_HK_PERSIST_MAX_SIZE                                                                   \
 	(KFSW_HK_PERSIST_HEADER_SIZE +                                                             \
 	 (CONFIG_KFSW_HK_REPORTS * (KFSW_HK_PERSIST_REPORT_HEADER +                                \
@@ -108,8 +114,24 @@ static uint32_t beacon_interval_of(uint8_t report)
 #endif
 }
 
+/* The caller holds the HK state lock. */
+static bool names_another_node(void)
+{
+	for (uint8_t index = 0U; index < CONFIG_KFSW_HK_REPORTS; index++) {
+		const struct kfsw_hk_report *report = kfsw_hk_report_at(index);
+
+		for (uint8_t entry = 0U; report->defined && entry < report->entry_count; entry++) {
+			if (report->entries[entry].node != KFSW_HK_NODE_LOCAL) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static int save_snapshot(uint64_t *revision)
 {
+	uint8_t version;
 	size_t offset = KFSW_HK_PERSIST_HEADER_SIZE;
 	uint16_t saved = 0U;
 	int result;
@@ -126,6 +148,7 @@ static int save_snapshot(uint64_t *revision)
 		kfsw_hk_storage_unlock();
 		return -EROFS;
 	}
+	version = names_another_node() ? KFSW_HK_PERSIST_VERSION : KFSW_HK_PERSIST_VERSION_LOCAL;
 	for (uint8_t index = 0U; index < CONFIG_KFSW_HK_REPORTS; index++) {
 		const struct kfsw_hk_report *report = kfsw_hk_report_at(index);
 
@@ -146,7 +169,11 @@ static int save_snapshot(uint64_t *revision)
 		for (uint8_t entry = 0U; entry < report->entry_count; entry++) {
 			sys_put_be16(report->entries[entry].node, &blob[offset]);
 			sys_put_be16(report->entries[entry].param_id, &blob[offset + 2U]);
-			offset += KFSW_HK_PERSIST_ENTRY_SIZE;
+			offset += KFSW_HK_PERSIST_ENTRY_SIZE_V3;
+			if (version >= 4U) {
+				sys_put_be16(report->widths[entry], &blob[offset]);
+				offset += 2U;
+			}
 		}
 		saved++;
 	}
@@ -154,7 +181,7 @@ static int save_snapshot(uint64_t *revision)
 	kfsw_hk_storage_unlock();
 
 	memcpy(blob, KFSW_HK_PERSIST_MAGIC, KFSW_HK_PERSIST_MAGIC_SIZE);
-	blob[4] = KFSW_HK_PERSIST_VERSION;
+	blob[4] = version;
 	blob[5] = 0U;
 	sys_put_be16(saved, &blob[6]);
 	sys_put_be32(0U, &blob[KFSW_HK_PERSIST_CRC_OFFSET]);
@@ -174,7 +201,11 @@ static int save_snapshot(uint64_t *revision)
 	return 0;
 }
 
-static int load_snapshot(void)
+/*
+ * Read and check the file into restored[]. With ask_nodes false, a file that
+ * names another node without a width gives -EAGAIN.
+ */
+static int stage_snapshot(bool ask_nodes)
 {
 	struct fs_file_t file;
 	struct fs_dirent info;
@@ -184,6 +215,7 @@ static int load_snapshot(void)
 	uint32_t actual_crc;
 	uint8_t version;
 	size_t report_header;
+	size_t entry_size;
 	ssize_t read;
 	int result;
 
@@ -214,7 +246,7 @@ static int load_snapshot(void)
 	}
 	/* Older versions are read; newer ones are refused. */
 	version = blob[4];
-	if ((version != KFSW_HK_PERSIST_VERSION) && (version != 1U) && (version != 2U)) {
+	if ((version == 0U) || (version > KFSW_HK_PERSIST_VERSION)) {
 		kfsw_log_warning("HK: saved definitions are version %u, not %u", version,
 				 KFSW_HK_PERSIST_VERSION);
 		return -EPROTONOSUPPORT;
@@ -222,6 +254,7 @@ static int load_snapshot(void)
 	report_header = (version == 1U)   ? KFSW_HK_PERSIST_REPORT_HEADER_V1
 			: (version == 2U) ? KFSW_HK_PERSIST_REPORT_HEADER_V2
 					  : KFSW_HK_PERSIST_REPORT_HEADER;
+	entry_size = (version >= 4U) ? KFSW_HK_PERSIST_ENTRY_SIZE : KFSW_HK_PERSIST_ENTRY_SIZE_V3;
 
 	stored_crc = sys_get_be32(&blob[KFSW_HK_PERSIST_CRC_OFFSET]);
 	sys_put_be32(0U, &blob[KFSW_HK_PERSIST_CRC_OFFSET]);
@@ -238,6 +271,7 @@ static int load_snapshot(void)
 	memset(restored, 0, sizeof(restored));
 	for (uint16_t index = 0; index < expected; index++) {
 		struct kfsw_hk_entry entries[CONFIG_KFSW_HK_ENTRIES];
+		uint16_t widths[CONFIG_KFSW_HK_ENTRIES] = {0};
 		uint8_t report;
 		uint8_t count;
 
@@ -280,23 +314,37 @@ static int load_snapshot(void)
 			return -ERANGE;
 		}
 		offset += report_header;
-		if (offset + count * KFSW_HK_PERSIST_ENTRY_SIZE > info.size) {
+		if (offset + count * entry_size > info.size) {
 			return -EBADMSG;
 		}
 		for (uint8_t entry = 0; entry < count; entry++) {
 			entries[entry].node = sys_get_be16(&blob[offset]);
 			entries[entry].param_id = sys_get_be16(&blob[offset + 2]);
-			offset += KFSW_HK_PERSIST_ENTRY_SIZE;
+			if (version >= 4U) {
+				widths[entry] = sys_get_be16(&blob[offset + 4]);
+				if (widths[entry] == 0U) {
+					return -EBADMSG;
+				}
+			}
+			offset += entry_size;
 		}
-		result = kfsw_hk_prepare_definition(report, entries, count, &item->definition);
+		result = kfsw_hk_prepare_definition(report, entries, count,
+						    ask_nodes && version < 4U ? NULL : widths,
+						    &item->definition);
 		if (result != 0) {
 			return result;
 		}
 		item->definition.retrieval_class = retrieval_class;
 	}
-	if (offset != info.size) {
-		return -EBADMSG;
-	}
+	return offset == info.size ? 0 : -EBADMSG;
+}
+
+/* The caller holds the config lock through kfsw_hk_restore_begin(). */
+static int commit_snapshot(void)
+{
+#if CONFIG_KFSW_HK_STORE
+	int result;
+#endif
 
 	/* Prepare every store without replacing an existing sample file. */
 	kfsw_hk_storage_lock();
@@ -350,10 +398,51 @@ int kfsw_hk_persist_load(void)
 	/* Changes release the config lock before waiting for the file lock. */
 	kfsw_hk_restore_begin();
 	k_mutex_lock(&file_lock, K_FOREVER);
-	result = load_snapshot();
+	result = stage_snapshot(false);
+	if (result == 0) {
+		result = commit_snapshot();
+	}
 	kfsw_hk_restore_end(result);
 	k_mutex_unlock(&file_lock);
 	return result;
+}
+
+/* Errors another try can cure: the node was away, or this one was busy. */
+static bool may_answer_later(int result)
+{
+	return result == -ETIMEDOUT || result == -EAGAIN || result == -ECONNREFUSED ||
+	       result == -ENOMEM || result == -EBUSY;
+}
+
+void kfsw_hk_persist_resolve(void)
+{
+	int result;
+
+	if (!kfsw_hk_restore_pending()) {
+		return;
+	}
+	/* Settings stay usable while the nodes are asked. */
+	k_mutex_lock(&file_lock, K_FOREVER);
+	result = stage_snapshot(true);
+	k_mutex_unlock(&file_lock);
+	if (may_answer_later(result)) {
+		return;
+	}
+
+	kfsw_hk_restore_begin();
+	if (!kfsw_hk_restore_pending()) {
+		/* Someone changed or saved the settings meanwhile; theirs stay. */
+		result = -ECANCELED;
+	} else if (result == 0) {
+		result = commit_snapshot();
+	}
+	kfsw_hk_restore_end(result);
+	if (result == 0) {
+		kfsw_log_info("HK: saved reports restored, now with their widths");
+		(void)kfsw_hk_persist_save();
+	} else if (result != -ECANCELED) {
+		kfsw_log_error("HK restore failed (%d); using defaults", result);
+	}
 }
 
 #endif /* CONFIG_KFSW_HK_PERSISTENCE */
