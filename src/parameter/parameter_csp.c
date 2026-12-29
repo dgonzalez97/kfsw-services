@@ -1596,11 +1596,6 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
 }
 
 /* Callers hold the remote lock until names, reads and callbacks finish. */
-/* Fetch one descriptor.
- *
- * Returns -ENOTSUP when the node doesn't answer the lookup, so the caller can
- * fall back to the list.
- */
 /* The descriptor already held for this wire ID, when a lookup by a former name
  * answers with a parameter the cache knows under its current one.
  */
@@ -1618,6 +1613,11 @@ static bool cached_with_id(uint16_t node, uint16_t id, const param_t **found)
 	return false;
 }
 
+/* Fetch one descriptor.
+ *
+ * Returns -ENOTSUP when the node doesn't answer the lookup, so the caller can
+ * fall back to the list.
+ */
 static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool resend,
 			 const param_t **found)
 {
@@ -1638,6 +1638,9 @@ static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool
 		return -ETIMEDOUT;
 	}
 	request[0] = KFSW_PARAM_LIST_LOOKUP_VERSION;
+	/* codechecker_false_positive [bugprone-not-null-terminated-result]
+	 * the request is sent with its length, not as a string.
+	 */
 	memcpy(&request[1], name, length);
 	/* Asked twice only, so the fallback below still has time. */
 	result = ask_list(node, request, (uint16_t)(1U + length), 2U, deadline, resend, &packet);

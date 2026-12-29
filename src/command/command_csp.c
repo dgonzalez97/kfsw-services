@@ -348,6 +348,10 @@ done:
 	result->ticket = (request.version == 2U && request.opcode != KFSW_COMMAND_OP_PREPARE)
 				 ? request.token
 				 : 0U;
+	if (outcome != 0) {
+		/* Not the status of a granted ticket, which is OK. */
+		result->status = KFSW_COMMAND_UNAVAILABLE;
+	}
 	if (irreversible && outcome != 0 && execution_sent) {
 		result->status = KFSW_COMMAND_OUTCOME_UNKNOWN;
 		(void)snprintf(result->detail, sizeof(result->detail),
