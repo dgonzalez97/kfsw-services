@@ -59,6 +59,8 @@
 #define KFSW_PARAM_LIST_CHANGED 2U
 #define KFSW_PARAM_REMOTE_BATCH_MAX 16U
 #define KFSW_PARAM_READ_MAX_ATTEMPTS 3U
+/* Shortest wait worth splitting for: one exchange takes 220 ms at 4800 baud. */
+#define KFSW_PARAM_READ_WAIT_MIN_MS 250U
 #define KFSW_PARAM_REPLY_MAX_PACKETS 64U
 #define KFSW_PARAM_HWID_ANY 1234U
 #define KFSW_PARAM_LIST_SOCKET_OPTIONS CSP_SO_CRC32REQ
@@ -1443,8 +1445,23 @@ static int decode_reply(uint16_t node, csp_packet_t *packet, const param_t *cons
 	return mpack_reader_error(&reader) == mpack_ok ? 0 : -EBADMSG;
 }
 
+/*
+ * How long one reply may take. Unless this is the last attempt, half of a short
+ * budget is kept back: a wait as long as the budget leaves no time to ask again.
+ */
+static uint32_t reply_wait_ms(int64_t deadline, unsigned int attempt)
+{
+	uint32_t remaining = remaining_ms(deadline);
+	uint32_t half = remaining / 2U;
+
+	if (attempt + 1U < KFSW_PARAM_READ_MAX_ATTEMPTS && half >= KFSW_PARAM_READ_WAIT_MIN_MS) {
+		remaining = half;
+	}
+	return MIN(remaining, (uint32_t)CONFIG_KFSW_PARAM_TIMEOUT_MS);
+}
+
 static int pull_remote_batch(uint16_t node, const param_t *const *params, size_t count,
-			     size_t *consumed, int64_t deadline, bool resend)
+			     size_t *consumed, int64_t deadline, unsigned int attempt)
 {
 	static struct kfsw_param_value staged[KFSW_PARAM_REMOTE_BATCH_MAX];
 	bool seen[KFSW_PARAM_REMOTE_BATCH_MAX] = {0};
@@ -1481,10 +1498,10 @@ static int pull_remote_batch(uint16_t node, const param_t *const *params, size_t
 		csp_buffer_free(packet);
 		return -ECONNREFUSED;
 	}
-	count_read_resend(resend);
+	count_read_resend(attempt != 0U);
 	csp_send(connection, packet);
 	for (size_t packets = 0; packets < KFSW_PARAM_REPLY_MAX_PACKETS; packets++) {
-		uint32_t remaining = MIN(remaining_ms(deadline), CONFIG_KFSW_PARAM_TIMEOUT_MS);
+		uint32_t remaining = reply_wait_ms(deadline, attempt);
 
 		packet = remaining == 0 ? NULL : csp_read(connection, remaining);
 		if (packet == NULL) {
@@ -1724,7 +1741,7 @@ static int find_remote(uint16_t node, const char *name, const param_t **found, i
 }
 
 static int get_many(uint16_t node, const char *const *names, size_t count,
-		    struct kfsw_param_value *values, int64_t deadline, bool resend)
+		    struct kfsw_param_value *values, int64_t deadline, unsigned int attempt)
 {
 	size_t done = 0U;
 
@@ -1744,7 +1761,7 @@ static int get_many(uint16_t node, const char *const *names, size_t count,
 			result = names[done + index] == NULL
 					 ? -EINVAL
 					 : find_remote(node, names[done + index], &window[index],
-						       deadline, resend);
+						       deadline, attempt != 0U);
 			if (result != 0) {
 				return result;
 			}
@@ -1754,7 +1771,7 @@ static int get_many(uint16_t node, const char *const *names, size_t count,
 			size_t consumed = 0U;
 
 			result = pull_remote_batch(node, &window[pulled], window_count - pulled,
-						   &consumed, deadline, resend);
+						   &consumed, deadline, attempt);
 			if (result != 0) {
 				return result;
 			}
@@ -1889,7 +1906,7 @@ int kfsw_param_remote_get_many_until(uint16_t node, const char *const *names, si
 		if (remaining_ms(deadline) == 0U) {
 			break;
 		}
-		result = get_many(node, names, count, values, deadline, attempt != 0U);
+		result = get_many(node, names, count, values, deadline, attempt);
 		if (result != -ETIMEDOUT) {
 			break;
 		}

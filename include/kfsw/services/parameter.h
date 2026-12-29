@@ -466,7 +466,9 @@ int kfsw_param_remote_get(uint16_t node, const char *name, struct kfsw_param_val
  * names are resolved before anything is requested. Returns 0 with every value
  * filled, or an errno if any value is missing.
  * Only -ETIMEDOUT is retried, with at most three total read attempts within
- * the original budget. Earlier batches may be read again; this is not a snapshot.
+ * the original budget. When less than two receive limits remain, a receive waits
+ * for half of the time left, so that a lost reply can still be asked for again.
+ * Earlier batches may be read again; this is not a snapshot.
  */
 int kfsw_param_remote_get_many(uint16_t node, const char *const *names, size_t count,
 			       struct kfsw_param_value *values);
