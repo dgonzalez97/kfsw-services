@@ -20,6 +20,8 @@
  * the CSP router, so a slow handler cannot stall routing.
  */
 
+/* Waited past the budget, or the reply about an overrun would always be late. */
+#define REPLY_MARGIN_MS 1000U
 #define KFSW_REMEXEC_POLL_MS 100U
 
 BUILD_ASSERT(KFSW_REMEXEC_REPLY_HEADER_SIZE + CONFIG_KFSW_REMEXEC_OUTPUT_MAX <=
@@ -174,7 +176,7 @@ static int exchange(uint16_t node, enum kfsw_remexec_opcode opcode, const char *
 	packet->length = size;
 	csp_send(connection, packet);
 
-	packet = csp_read(connection, CONFIG_KFSW_REMEXEC_TIMEOUT_MS);
+	packet = csp_read(connection, CONFIG_KFSW_REMEXEC_TIMEOUT_MS + REPLY_MARGIN_MS);
 	if (packet == NULL) {
 		(void)csp_close(connection);
 		return -ETIMEDOUT;
