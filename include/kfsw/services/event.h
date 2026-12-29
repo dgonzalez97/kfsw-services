@@ -41,6 +41,8 @@ enum kfsw_event_source {
 	KFSW_EVENT_SOURCE_FWU = 11,
 	/** Health supervision. Health faults used KFSW_EVENT_SOURCE_APP before ICD 2. */
 	KFSW_EVENT_SOURCE_HEALTH = 12,
+	/** The highest source. The event ring and the journal refuse anything above. */
+	KFSW_EVENT_SOURCE_LAST = KFSW_EVENT_SOURCE_HEALTH,
 };
 
 /** Event severity. */
