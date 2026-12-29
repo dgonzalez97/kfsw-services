@@ -109,12 +109,29 @@ int kfsw_hk_store_bytes_needed(uint16_t record_size)
 		     ((size_t)record_size * (size_t)CONFIG_KFSW_HK_STORE_CAPACITY));
 }
 
+/* Collections that fit in the interval, one at least and the ring depth at most. */
+static uint16_t batch_size(uint32_t interval_ms, uint32_t period_ms)
+{
+	uint64_t every =
+		(period_ms == 0U) ? 1U : (((uint64_t)interval_ms + period_ms - 1U) / period_ms);
+
+	return (uint16_t)MIN(every, CONFIG_KFSW_HK_HISTORY);
+}
+
+/* A new period changes how many samples make up the same interval. */
+void kfsw_hk_store_set_period(uint8_t report, uint32_t period_ms)
+{
+	if ((report < ARRAY_SIZE(stores)) && stores[report].open) {
+		stores[report].every_n = batch_size(stores[report].interval_ms, period_ms);
+	}
+}
+
 int kfsw_hk_store_configure(uint8_t report, uint32_t interval_ms, uint32_t period_ms,
 			    uint16_t record_size)
 {
 	struct kfsw_storage_info storage;
 	uint32_t needed;
-	uint32_t every;
+	uint64_t every;
 	int result;
 
 	if (report >= ARRAY_SIZE(stores)) {
@@ -152,18 +169,14 @@ int kfsw_hk_store_configure(uint8_t report, uint32_t interval_ms, uint32_t perio
 
 	/* Batch as many collections as fit in the interval, capped at the ring depth. */
 	every = (period_ms == 0U) ? 1U : (((uint64_t)interval_ms + period_ms - 1U) / period_ms);
-	if (every == 0U) {
-		every = 1U;
-	}
 	if (every > CONFIG_KFSW_HK_HISTORY) {
 		kfsw_log_warning("HK: report %u stores every %u samples, not %u: the ring holds %u",
 				 report, (unsigned int)CONFIG_KFSW_HK_HISTORY, (unsigned int)every,
 				 (unsigned int)CONFIG_KFSW_HK_HISTORY);
-		every = CONFIG_KFSW_HK_HISTORY;
 	}
 
 	stores[report].interval_ms = interval_ms;
-	stores[report].every_n = (uint16_t)every;
+	stores[report].every_n = batch_size(interval_ms, period_ms);
 	stores[report].record_size = record_size;
 	stores[report].pending = 0U;
 	stores[report].open = true;
@@ -176,7 +189,7 @@ int kfsw_hk_store_configure(uint8_t report, uint32_t interval_ms, uint32_t perio
 				 report, interval_ms, per_day, KFSW_HK_STORE_ERASE_BUDGET);
 	}
 	kfsw_log_info("HK: report %u stores every %u ms, %u samples a write", report, interval_ms,
-		      (unsigned int)every);
+		      stores[report].every_n);
 	return 0;
 }
 
@@ -262,6 +275,7 @@ int kfsw_hk_store_restore_prepare(uint8_t report, uint32_t interval_ms, uint32_t
 {
 	struct fs_file_t file;
 	uint8_t header[KFSW_HK_STORE_HEADER_SIZE];
+	struct fs_dirent info;
 	char path[64];
 	int result;
 
@@ -272,10 +286,16 @@ int kfsw_hk_store_restore_prepare(uint8_t report, uint32_t interval_ms, uint32_t
 	}
 	kfsw_hk_store_path(report, path, sizeof(path));
 	fs_file_t_init(&file);
-	result = fs_open(&file, path, FS_O_READ);
-	if (result == -ENOENT) {
+	result = fs_stat(path, &info);
+	/* A power cut while creating the file leaves it empty, before its header. */
+	if ((result == -ENOENT) ||
+	    ((result == 0) && (info.type == FS_DIR_ENTRY_FILE) && (info.size == 0U))) {
 		result = create_file(report, record_size);
 	} else if (result == 0) {
+		result = fs_open(&file, path, FS_O_READ);
+		if (result != 0) {
+			return result;
+		}
 		ssize_t read = fs_read(&file, header, sizeof(header));
 		bool have_sequence = false;
 		uint16_t newest = 0;
@@ -326,12 +346,9 @@ int kfsw_hk_store_restore_prepare(uint8_t report, uint32_t interval_ms, uint32_t
 	if (result != 0) {
 		return result;
 	}
-	uint64_t every =
-		period_ms == 0U ? 1U : ((uint64_t)interval_ms + period_ms - 1U) / period_ms;
-
 	restored_stores[report] = (struct store_state){
 		.interval_ms = interval_ms,
-		.every_n = MIN(every, CONFIG_KFSW_HK_HISTORY),
+		.every_n = batch_size(interval_ms, period_ms),
 		.record_size = record_size,
 		.open = true,
 	};

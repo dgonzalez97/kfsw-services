@@ -279,7 +279,7 @@ static bool parse_unsigned(const char *text, unsigned long maximum, unsigned lon
  * command and parses its arguments when the entry is added, and by then the
  * operator who wrote the rule is long gone.
  */
-static const char *check_action(const char *action)
+static const char *check_action(const char *action, uint16_t node)
 {
 	char text[KFSW_FBO_SCHEDULE_LINE_MAX];
 	struct kfsw_command_info info;
@@ -294,6 +294,9 @@ static const char *check_action(const char *action)
 	token = next_field(&cursor);
 	if ((token == NULL) || (kfsw_command_find(token, &info) != 0)) {
 		return "action is not a registered command";
+	}
+	if ((node == 0U) && ((info.flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) != 0U)) {
+		return "a rule cannot release that command on this node";
 	}
 	for (uint8_t index = 0U; index < info.arg_count; index++) {
 		token = next_field(&cursor);
@@ -458,7 +461,7 @@ static const char *parse_line(char *text, struct kfsw_limits_rule *rule)
 	}
 #endif
 
-	reason = check_action(action);
+	reason = check_action(action, rule->node);
 	if (reason != NULL) {
 		return reason;
 	}

@@ -976,6 +976,8 @@ static const param_t *cached[CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE];
 static size_t cached_count;
 /* Descriptors linked into the shared list so far. */
 static size_t cached_linked;
+/* Goes up when held descriptors are dropped, as their slots are then reused. */
+static uint32_t cache_generation;
 
 static void clear_remote_cache(void)
 {
@@ -984,6 +986,7 @@ static void clear_remote_cache(void)
 	}
 	if (cached_count != 0U) {
 		param_list_destroy(cached[0]);
+		cache_generation++;
 	}
 	cached_count = 0;
 	cached_linked = 0;
@@ -1013,15 +1016,16 @@ static int stage_remote_descriptor(uint16_t node, param_transfer3_t *wire, const
 {
 	const param_t *param;
 
-	if (cached_count >= ARRAY_SIZE(cached)) {
-		return -ENOSPC;
-	}
 	if (kfsw_param_table_lock_until(deadline) != 0) {
 		return -ETIMEDOUT;
 	}
 	if (cached_node != node) {
 		clear_remote_cache();
 		cached_node = node;
+	}
+	if (cached_count >= ARRAY_SIZE(cached)) {
+		kfsw_param_table_unlock();
+		return -ENOSPC;
 	}
 	for (size_t i = 0; i < cached_count; i++) {
 		if ((cached[i]->id == sys_get_be16(data)) ||
@@ -1634,9 +1638,6 @@ static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool
 	if ((result != 0) || (node == 0U)) {
 		return (result != 0) ? result : -EINVAL;
 	}
-	if (cached_count >= ARRAY_SIZE(cached)) {
-		return -ENOSPC;
-	}
 
 	remaining = remaining_ms(deadline);
 	if (remaining == 0U) {
@@ -1713,17 +1714,18 @@ static int find_remote(uint16_t node, const char *name, const param_t **found, i
 				return 0;
 			}
 		}
-		if (cache_complete) {
-			return -ENOENT;
-		}
 	}
 
+	/* Asked even when the whole list is held: it leaves out former names. */
 	result = lookup_remote(node, name, deadline, resend, found);
 	if (result == 0) {
 		return 0;
 	}
 	if (result != -ENOTSUP) {
 		return result;
+	}
+	if (cached_node == node && cache_complete) {
+		return -ENOENT;
 	}
 
 	/* The node does not serve lookups. Walk its list, as before. */
@@ -1740,6 +1742,39 @@ static int find_remote(uint16_t node, const char *name, const param_t **found, i
 	return -ENOENT;
 }
 
+/*
+ * Find the descriptor of every name. Fetching the list and making room both
+ * drop the descriptors found so far, so the names are then gone through again,
+ * which takes no packet for those now held.
+ */
+static int find_remote_all(uint16_t node, const char *const *names, size_t count,
+			   const param_t **found, int64_t deadline, bool resend)
+{
+	for (unsigned int pass = 0U; pass < 3U; pass++) {
+		const uint32_t generation = cache_generation;
+		int result = 0;
+
+		for (size_t index = 0U; index < count && result == 0; index++) {
+			result = names[index] == NULL
+					 ? -EINVAL
+					 : find_remote(node, names[index], &found[index], deadline,
+						       resend);
+		}
+		if (result == -ENOSPC && pass == 0U) {
+			if (kfsw_param_table_lock_until(deadline) != 0) {
+				return -ETIMEDOUT;
+			}
+			clear_remote_cache();
+			kfsw_param_table_unlock();
+			continue;
+		}
+		if (result != 0 || generation == cache_generation) {
+			return result;
+		}
+	}
+	return -ETIMEDOUT;
+}
+
 static int get_many(uint16_t node, const char *const *names, size_t count,
 		    struct kfsw_param_value *values, int64_t deadline, unsigned int attempt)
 {
@@ -1754,17 +1789,13 @@ static int get_many(uint16_t node, const char *const *names, size_t count,
 		size_t window_count = MIN(count - done, ARRAY_SIZE(window));
 		size_t pulled = 0U;
 		size_t index;
-		int result = 0;
+		int result;
 
 		/* Resolve every name before requesting anything. */
-		for (index = 0U; index < window_count; index++) {
-			result = names[done + index] == NULL
-					 ? -EINVAL
-					 : find_remote(node, names[done + index], &window[index],
-						       deadline, attempt != 0U);
-			if (result != 0) {
-				return result;
-			}
+		result = find_remote_all(node, &names[done], window_count, window, deadline,
+					 attempt != 0U);
+		if (result != 0) {
+			return result;
 		}
 
 		while (pulled < window_count) {
@@ -1805,7 +1836,7 @@ static int set_remote(uint16_t node, const char *name, const struct kfsw_param_v
 	if ((name == NULL) || (value == NULL)) {
 		return -EINVAL;
 	}
-	result = find_remote(node, name, &param, deadline, false);
+	result = find_remote_all(node, &name, 1U, &param, deadline, false);
 	if (result != 0) {
 		return result;
 	}

@@ -135,6 +135,7 @@ void kfsw_hk_store_path(uint8_t report, char *out, size_t size);
 
 int kfsw_hk_store_configure(uint8_t report, uint32_t interval_ms, uint32_t period_ms,
 			    uint16_t record_size);
+void kfsw_hk_store_set_period(uint8_t report, uint32_t period_ms);
 uint32_t kfsw_hk_store_interval(uint8_t report);
 void kfsw_hk_store_forget(uint8_t report);
 int kfsw_hk_store_flush(uint8_t report, uint16_t next_sequence);

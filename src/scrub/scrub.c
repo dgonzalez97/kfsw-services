@@ -198,6 +198,7 @@ static int sweep_one(enum kfsw_scrub_region id)
 	uint32_t bytes = 0U;
 	uint32_t measured = 0U;
 	enum kfsw_scrub_state state;
+	bool changed;
 	int result;
 
 	if (region->area < 0) {
@@ -220,7 +221,11 @@ static int sweep_one(enum kfsw_scrub_region id)
 
 	k_mutex_lock(&scrub_lock, K_FOREVER);
 	record(id, state, bytes, measured);
-	if (state == KFSW_SCRUB_MISMATCH) {
+	/* Damage to the header reads as an empty region, so with a reference that
+	 * is a change too.
+	 */
+	changed = (kfsw_scrub_references[id] != 0U) && (state != KFSW_SCRUB_OK);
+	if (changed) {
 		if (!mismatching[id]) {
 			mismatching[id] = true;
 			if (scrub_state.mismatches < UINT32_MAX) {

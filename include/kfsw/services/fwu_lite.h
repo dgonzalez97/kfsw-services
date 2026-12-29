@@ -36,9 +36,11 @@ enum kfsw_fwu_lite_opcode {
 	KFSW_FWU_LITE_OP_BLOCK = 2,
 	KFSW_FWU_LITE_OP_STATUS = 3,
 	KFSW_FWU_LITE_OP_VERIFY = 4,
+	/** Payload: the target's PIN, four digits. */
 	KFSW_FWU_LITE_OP_START_FLASHING = 5,
 	KFSW_FWU_LITE_OP_ABORT = 6,
-	/** Explicit Golden replacement; receiver requires KFSW_GOLDEN_UPDATE. */
+	/** Explicit Golden replacement; receiver requires KFSW_GOLDEN_UPDATE.
+	 * Payload: the target's PIN, four digits. */
 	KFSW_FWU_LITE_OP_GOLDEN = 7,
 };
 
@@ -52,6 +54,7 @@ enum kfsw_fwu_lite_status {
 	KFSW_FWU_LITE_STATUS_TOO_LARGE = 5,
 	KFSW_FWU_LITE_STATUS_BUSY = 6,
 	KFSW_FWU_LITE_STATUS_FAILED = 7,
+	/** Another sender owns the transfer, or the PIN is missing or wrong. */
 	KFSW_FWU_LITE_STATUS_OWNER = 8,
 	KFSW_FWU_LITE_STATUS_STALE = 9,
 	KFSW_FWU_LITE_STATUS_NOT_FOUND = 10,
@@ -91,7 +94,8 @@ int kfsw_fwu_lite_receipt(const struct kfsw_fwu_lite_message *reply,
 			  struct kfsw_fwu_status *status);
 /** Compare artifact descriptors, including mandatory digest and block size. */
 bool kfsw_fwu_lite_same_image(const struct kfsw_fwu_image *a, const struct kfsw_fwu_image *b);
-/** Apply a request with transport-supplied provenance and activation authority.
+/** Apply a request with transport-supplied provenance. Activation and Golden
+ * replacement need this node's PIN.
  * Reply payload is written to caller-owned receipt_data (at least 56 bytes).
  * Direct calls enforce the same shape checks as the decoder.
  */
@@ -99,11 +103,12 @@ int kfsw_fwu_lite_handle_source(const struct kfsw_command_source *source,
 				const struct kfsw_fwu_lite_message *request,
 				struct kfsw_fwu_lite_message *reply, uint8_t *receipt_data);
 
-/** Request replacement of Golden from the owned verified stage. */
+/** Request replacement of Golden from the owned verified stage, quoting the target's PIN.
+ * NULL is for a receiver from v1.2.5 or earlier. */
 int kfsw_fwu_lite_remote_golden(uint16_t node, const struct kfsw_fwu_handle *handle,
-				struct kfsw_fwu_status *status);
+				const char *pin, struct kfsw_fwu_status *status);
 
-/** Address-only compatibility entry point. Activation is denied without ingress. */
+/** Address-only entry point, for callers that do not know the ingress interface. */
 int kfsw_fwu_lite_handle_peer(uint16_t peer, const struct kfsw_fwu_lite_message *request,
 			      struct kfsw_fwu_lite_message *reply, uint8_t *receipt_data);
 /** Stable lowercase status name, or "unknown". */
@@ -138,16 +143,19 @@ int kfsw_fwu_lite_remote_status(uint16_t node, const struct kfsw_fwu_handle *han
 /** Explicit operations on an exact receipt handle; NULL is invalid. */
 int kfsw_fwu_lite_remote_verify(uint16_t node, const struct kfsw_fwu_handle *handle,
 				struct kfsw_fwu_status *status);
-/** Request activation once. -EINPROGRESS means outcome-unknown; reconcile
+/** Request activation once, quoting the target's PIN. A receiver from v1.2.5 or
+ * earlier has no PIN and ignores a request that quotes one: pass NULL for it.
+ * -EACCES means that the PIN
+ * is wrong or another sender owns the transfer. -EINPROGRESS means outcome-unknown; reconcile
  * request/transfer/generation and boot/image feedback before any new operation.
  * A successful receipt confirms preparation, not a completed boot.
  */
 int kfsw_fwu_lite_remote_activate(uint16_t node, const struct kfsw_fwu_handle *handle,
-				  struct kfsw_fwu_status *status);
+				  const char *pin, struct kfsw_fwu_status *status);
 int kfsw_fwu_lite_remote_abort(uint16_t node, const struct kfsw_fwu_handle *handle,
 			       struct kfsw_fwu_status *status);
 /** Convenience caller: resolve once with STATUS then activate that exact handle. */
-int kfsw_fwu_lite_start_flashing(uint16_t node);
+int kfsw_fwu_lite_start_flashing(uint16_t node, const char *pin);
 #endif
 /** @} */
 #ifdef __cplusplus

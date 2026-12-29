@@ -53,6 +53,11 @@ static void say(struct kfsw_command_result *result, int outcome, const char *rea
 		(void)snprintf(result->detail, sizeof(result->detail),
 			       "the clock is not set, so absolute scheduling is unavailable");
 		break;
+	case -EPERM:
+		result->status = KFSW_COMMAND_DENIED;
+		(void)snprintf(result->detail, sizeof(result->detail),
+			       "this node cannot release that command to itself");
+		break;
 	case -ENOSPC:
 		result->status = KFSW_COMMAND_BUSY;
 		(void)snprintf(result->detail, sizeof(result->detail), "the queue is full");
@@ -175,9 +180,14 @@ static int command_sched_clear(const struct kfsw_command_arg *args, size_t count
 	ARG_UNUSED(count);
 	ARG_UNUSED(source);
 
+	int outcome = kfsw_fbo_schedule_clear();
+
+	if (outcome < 0) {
+		say(result, outcome, "nothing was cleared");
+		return outcome;
+	}
 	result->status = KFSW_COMMAND_OK;
-	(void)snprintf(result->detail, sizeof(result->detail), "dropped=%d",
-		       kfsw_fbo_schedule_clear());
+	(void)snprintf(result->detail, sizeof(result->detail), "dropped=%d", outcome);
 	return 0;
 }
 

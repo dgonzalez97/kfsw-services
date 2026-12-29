@@ -707,9 +707,12 @@ static int set_period_impl(uint8_t report, uint32_t period_ms)
 		return -ERANGE;
 	}
 
+	/* The storage lock also covers the batch size a collection reads. */
+	kfsw_hk_storage_lock();
 	kfsw_hk_lock();
 	if (!target->defined) {
 		kfsw_hk_unlock();
+		kfsw_hk_storage_unlock();
 		return -ENOENT;
 	}
 	schedule_revisions[report]++;
@@ -717,6 +720,10 @@ static int set_period_impl(uint8_t report, uint32_t period_ms)
 	target->next_uptime_ms =
 		(period_ms == 0U) ? 0 : ((int64_t)kfsw_time_monotonic_ms() + (int64_t)period_ms);
 	kfsw_hk_unlock();
+#if CONFIG_KFSW_HK_STORE
+	kfsw_hk_store_set_period(report, period_ms);
+#endif
+	kfsw_hk_storage_unlock();
 	kfsw_hk_wake();
 
 	return 0;

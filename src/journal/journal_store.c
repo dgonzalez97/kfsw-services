@@ -100,7 +100,8 @@ int kfsw_journal_store_open(struct kfsw_journal_store *store)
 		return result;
 	}
 	fs_file_t_init(&file);
-	if (result == -ENOENT) {
+	/* A power cut while creating the file leaves it empty, before its header. */
+	if ((result == -ENOENT) || ((info.type == FS_DIR_ENTRY_FILE) && (info.size == 0U))) {
 		memcpy(header, "KFJ1", 4);
 		header[4] = 2U;
 		sys_put_be16(KFSW_JOURNAL_RECORD_SIZE, header + 6);

@@ -1,6 +1,24 @@
 menu "K-FSW services"
 
+menu "Warm redundancy"
+
 rsource "Kconfig.warm"
+
+endmenu
+
+menu "Command authority"
+
+config KFSW_NODE_PIN
+	string "PIN of this node (4 digits)"
+	default "1234"
+	help
+	  Whoever quotes this PIN may restart this node, send it to Golden,
+	  activate an uploaded image with FWU lite and, where
+	  KFSW_GOLDEN_UPDATE allows it, replace Golden. The sender's node number
+	  and link do not matter. Four digits; the build refuses anything else, and
+	  0000 too. The default is for testing. The PIN is part of the image and
+	  cannot be read or changed at run time. It travels in
+	  clear, so it is no protection against someone listening on the link.
 
 config KFSW_AUTHORITY_GROUND_NODE
  int "Trusted ground CSP source node"
@@ -20,18 +38,6 @@ config KFSW_AUTHORITY_OBC_NODE
 
 config KFSW_AUTHORITY_IRREVERSIBLE
  string "Other irreversible commands ingress allowlist"
- default "shell,ground@CAN,ground@KISS,ground@ZMQ,obc@CAN"
- help
-   Up to eight comma-separated rules, at most 159 bytes total. A rule is
-   shell, ground@INTERFACE, obc@INTERFACE or NODE@INTERFACE (decimal NODE).
-   Interface names match exactly and have at most 15 bytes. Empty denies
-   all. Malformed rules deny the entire class. Default ground links are
-   PROVISIONAL CAN, KISS and ZMQ; OBC is CAN only. LOOP is refused.
-   Bench exceptions must be explicit profile configuration, e.g. 30@LOOP.
-   No runtime override exists. Packet authentication remains separate.
-
-config KFSW_AUTHORITY_REBOOT
- string "Reboot ingress allowlist"
  default "shell,ground@CAN,ground@KISS,ground@ZMQ,obc@CAN"
  help
    Up to eight comma-separated rules, at most 159 bytes total. A rule is
@@ -66,7 +72,9 @@ config KFSW_AUTHORITY_TABLE
    Bench exceptions must be explicit profile configuration, e.g. 30@LOOP.
    No runtime override exists. Packet authentication remains separate.
 
+endmenu
 
+menu "Logging"
 
 config KFSW_LOG_MIN_LEVEL
 	int "Minimum K-FSW log level"
@@ -103,7 +111,7 @@ config KFSW_LOG_SEMIHOST
 	  Requires deliberate debugger semihost enablement. Not for flight:
 	  semihost calls halt the core and have unbounded host latency.
 
-config KFSW_LOG_HISTORY
+menuconfig KFSW_LOG_HISTORY
 	bool "Keep recent K-FSW text logs in RAM"
 	depends on KFSW_LOG_MIN_LEVEL < 4
 	select CRC
@@ -127,7 +135,19 @@ config KFSW_LOG_HISTORY_RETAINED
 	  is validated on first use and starts clean when it does not belong to
 	  the running image. Turn this off for a ring that always starts empty.
 
-config KFSW_LOG_REMOTE
+config KFSW_LOG_HISTORY_EVIDENCE_DEPTH
+	int "Additional log fault/recovery records"
+	depends on KFSW_LOG_HISTORY
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four explicitly captured fault and recovery
+	  messages. Its oldest record is replaced when this pool fills.
+	  PROVISIONAL boot reservations: one reset and one lastwords slot,
+	  independent of each other and of the fault pool. These slots are
+	  additional to ordinary capacity, including at minimum ordinary depth.
+
+menuconfig KFSW_LOG_REMOTE
 	bool "Remote log: serve the log history and the journal over CSP"
 	depends on KFSW_LOG_HISTORY && KFSW_CSP
 	help
@@ -184,7 +204,9 @@ config KFSW_LOG_REMOTE_TIMEOUT_MS
 	help
 	  Raise it on a slow radio link.
 
-config KFSW_PARAM
+endmenu
+
+menuconfig KFSW_PARAM
 	bool "K-FSW parameter service"
 	help
 	  Enable the local parameter tables and API. CSP is not needed.
@@ -247,7 +269,7 @@ config KFSW_PARAM_PERSISTENCE
 	  Save persistent parameters in a versioned snapshot under /kfsw/params
 	  and restore them at boot.
 
-config KFSW_TABLE
+menuconfig KFSW_TABLE
 	bool "Parameter tables uploaded as files"
 	depends on KFSW_STORAGE
 	select CRC
@@ -272,7 +294,7 @@ endif # KFSW_TABLE
 
 endif # KFSW_PARAM
 
-config KFSW_PARAM_CSP
+menuconfig KFSW_PARAM_CSP
 	bool "K-FSW parameter CSP adapter"
 	depends on KFSW_PARAM && KFSW_CSP
 	select CRC
@@ -361,7 +383,7 @@ config KFSW_PARAM_VALUE_PRIORITY
 
 endif # KFSW_PARAM_CSP
 
-config KFSW_FTP
+menuconfig KFSW_FTP
 	bool "K-FSW file transfer service"
 	depends on KFSW_CSP && KFSW_STORAGE
 	select CRC
@@ -429,11 +451,23 @@ config KFSW_FTP_SPACE_MARGIN_BYTES
 
 endif # KFSW_FTP
 
-config KFSW_EVENT
+menuconfig KFSW_EVENT
 	bool "K-FSW structured event record"
 	help
 	  Record numeric events in a RAM ring: ID, timestamp, sequence number
 	  and a small payload. The ring does not survive a reset.
+
+config KFSW_EVENT_EVIDENCE_DEPTH
+	int "Additional event fault/recovery records"
+	depends on KFSW_EVENT
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four records for the explicit fault and
+	  recovery set. Its oldest record is replaced when this pool fills.
+	  PROVISIONAL boot reservations: one reset and one lastwords slot,
+	  independent of each other and of the fault pool. These slots are
+	  additional to ordinary capacity, including at minimum ordinary depth.
 
 if KFSW_EVENT
 
@@ -445,6 +479,12 @@ config KFSW_EVENT_RING_DEPTH
 	  When the ordinary pool is full its oldest record is replaced and
 	  the overwritten counter increases. Boot and fault reservations are
 	  additional capacity that ordinary traffic cannot use.
+
+endif # KFSW_EVENT
+
+menu "Event journal"
+
+if KFSW_EVENT
 
 config KFSW_JOURNAL
 	bool "Persistent boot and important-event journal"
@@ -494,7 +534,22 @@ config KFSW_JOURNAL_PRIORITY
 
 endif # KFSW_EVENT
 
-config KFSW_COMMAND
+config KFSW_JOURNAL_EVIDENCE_DEPTH
+	int "Additional journal fault/recovery records"
+	depends on KFSW_JOURNAL
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four records for the explicit fault and
+	  recovery set in both the admission queue and durable store. A full
+	  queue refuses incoming evidence; disk rotation replaces the oldest
+	  fault record. PROVISIONAL boot reservations: one reset and one
+	  lastwords slot, independent of each other and of the fault pool.
+	  These are additional to ordinary capacity even at its minimum depth.
+
+endmenu
+
+menuconfig KFSW_COMMAND
 	bool "K-FSW command service"
 	help
 	  Enable the command registry. Commands are registered at build time and
@@ -539,7 +594,7 @@ config KFSW_COMMAND_RETRY_WINDOW_MS
 	range 1000 600000
 	default 60000
 
-config KFSW_COMMAND_CSP
+menuconfig KFSW_COMMAND_CSP
 	bool "Expose commands over CSP"
 	depends on KFSW_CSP
 	help
@@ -575,7 +630,7 @@ endif # KFSW_COMMAND_CSP
 
 endif # KFSW_COMMAND
 
-config KFSW_FWU
+menuconfig KFSW_FWU
 	bool "K-FSW firmware update"
 	depends on FLASH
 	depends on FLASH_MAP
@@ -598,6 +653,16 @@ config KFSW_FWU_STANDARD
 	  path when FTP is selected. Disable this for a lite-only composition.
 	  Both front ends share the same flash writer and ownership checks.
 
+config KFSW_FTP_FIRMWARE_PATH
+	string "Reserved upload path that routes to the firmware slot"
+	depends on KFSW_FWU_STANDARD
+	depends on KFSW_FTP
+	default "firmware.bin"
+	help
+	  A put to this path in the transfer root is written to the firmware
+	  update slot instead of the filesystem. The file is never stored, and
+	  MCUboot rejects an image without a valid signature.
+
 config KFSW_FWU_RECOVERY
 	bool "Replace primary A from permanent Golden"
 	depends on KFSW_FWU
@@ -608,71 +673,6 @@ config KFSW_FWU_RECOVERY
 	  MCUboot must validate A and fall back to Golden when A is invalid.
 	  The composition must disable swap integration, Golden installation,
 	  scrub and read-only firmware files.
-
-config KFSW_GOLDEN
-	bool "Request Golden recovery on the next reboot"
-	depends on KFSW_BOOT_STORE
-	select MCUBOOT_BOOTUTIL_LIB
-	help
-	  Set the early flash boot budget to zero. MCUboot validates and runs
-	  Golden in place, after completing swaps and reverts.
-
-config KFSW_GOLDEN_UPDATE
-	bool "Allow ground replacement of Golden in orbit"
-	depends on KFSW_FWU_LITE && !KFSW_GOLDEN_IMAGE && !KFSW_FWU_RECOVERY
-	depends on (BOOTLOADER_MCUBOOT && MCUBOOT_IMG_MANAGER) || (ZTEST && ARCH_POSIX)
-	default n
-	select KFSW_EVENT
-	select MCUBOOT_BOOTUTIL_LIB
-	select PSA_WANT_ALG_ECDSA
-	select PSA_WANT_ECC_SECP_R1_256
-	select PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY
-	help
-	  Stage through FWU lite, then explicitly replace Golden from confirmed
-	  flight only, with no pending swap and B041 activation authority.
-	  Validate the P-256 signature with this image's MCUboot signing public
-	  key and Golden bounds/vector before erasing. This is non-atomic:
-	  a power cut can leave Golden invalid; MCUboot retains valid flight.
-	  No downgrade guard is required (owner decision B019/B020, 2026-12-05).
-	  PROVISIONAL: support the NUCLEO swap layout and ECDSA P-256 only;
-	  use a 6144-byte upload server stack by default when enabled.
-	  Not available in Golden itself. Disabled builds contain no writer.
-
-config KFSW_GOLDEN_IMAGE
-	bool "This is the Golden recovery image"
-	help
-	  Recovery stays latched and never refills its own boot budget.
-	  Activation of a replacement flight image refills the budget.
-
-config KFSW_BOOT_BUDGET
-	bool "Refill the boot budget after a stable flight run"
-	depends on KFSW_BOOT_STORE && !KFSW_GOLDEN_IMAGE
-	help
-	  MCUboot consumes attempts before jumping, including commanded resets.
-	  This service schedules only the stable-run refill.
-
-config KFSW_BOOT_BUDGET_STABLE_S
-	int "Stable run that refills the boot budget, in seconds"
-	depends on KFSW_BOOT_BUDGET
-	default 600
-	range 0 86400
-	help
-	  Refill the budget once the image has run this long. With
-	  KFSW_HEALTH the window must also pass with supervision running and
-	  no deadline fault, or the check waits for another whole window. The
-	  budget then counts startups that never became stable, not every
-	  reset of a healthy image. 0 leaves refills to an update and to the
-	  ground.
-
-config KFSW_BOOT_CONFIRM_AT_START
-	bool "Confirm the running image once it has started"
-	depends on KFSW_HEALTH
-	default n
-	depends on BOOTLOADER_MCUBOOT && MCUBOOT_IMG_MANAGER && !KFSW_GOLDEN_IMAGE
-	help
-	  Reaching the end of startup confirms a trial in slot0. An image that
-	  an operator confirms should leave this off. Golden executes in place
-	  and must never confirm slot0.
 
 config KFSW_FWU_MCUBOOT
 	bool "Offer completed images to MCUboot"
@@ -717,7 +717,168 @@ config KFSW_FWU_SLOT_OFFSET_SECTORS
 	  Set to 0 for recovery replacement or a swap mode that expects the
 	  image at the slot start.
 
-config KFSW_HEALTH
+config KFSW_FWU_STREAM_BUFFER_SIZE
+	int "Flash write buffer size in bytes"
+	depends on KFSW_FWU
+	default 512
+	range 64 4096
+	help
+	  Staging buffer between arriving chunks and the flash write block. Must
+	  be a multiple of the flash write block size.
+
+menuconfig KFSW_FWU_LITE
+	bool "K-FSW lightweight firmware upload"
+	depends on KFSW_FWU
+	select CRC
+	help
+	  Direct CSP path for uploading a firmware image, next to the file
+	  transfer route. Both use the same update service, and while one
+	  transfer runs the other gets busy. Each block has its own checksum.
+
+config KFSW_FWU_LITE_BLOCK_SIZE
+	int "Image block size in bytes"
+	depends on KFSW_FWU_LITE
+	default 160
+	range 16 512
+	help
+	  Payload of one block, the same as the file transfer chunk so a block
+	  fits one CSP buffer. Every block except the last must have this size.
+
+config KFSW_FWU_LITE_CSP
+	bool "Serve lightweight firmware upload over CSP"
+	depends on KFSW_FWU_LITE
+	depends on KFSW_CSP
+	default y
+	help
+	  Bind the upload server to a CSP port and add the sending side. The
+	  unit tests build the protocol without it.
+
+config KFSW_FWU_LITE_CSP_PORT
+	int "CSP port for firmware upload"
+	depends on KFSW_FWU_LITE_CSP
+	default 13
+	range 1 CSP_PORT_MAX_BIND
+	help
+	  Ports in use: 9 file transfer, 10 parameter transactions, 11 commands,
+	  12 parameter list, 14 housekeeping. Port 0 is libcsp's own management
+	  protocol and 1 is its ping.
+
+config KFSW_FWU_LITE_RDP
+	bool "Use reliable delivery for firmware upload"
+	depends on KFSW_FWU_LITE_CSP
+	default n
+	help
+	  Off by default. Blocks are already checked and resent, and RDP adds
+	  timeouts that can stall a transfer on a bad link.
+
+config KFSW_FWU_LITE_TIMEOUT_MS
+	int "Reply timeout in milliseconds"
+	depends on KFSW_FWU_LITE_CSP
+	default 8000
+	range 100 60000
+
+config KFSW_FWU_LITE_HOST_FILES
+	bool "Read images straight from the host filesystem"
+	depends on KFSW_FWU_LITE_CSP
+	depends on ARCH_POSIX
+	default y
+	help
+	  On a node running as a host process, send an image from a host path
+	  without copying it into the simulated flash. Paths under the node's
+	  mount point are node files; any other path is a host file.
+
+config KFSW_FWU_LITE_STACK_SIZE
+	int "Upload server stack size in bytes"
+	depends on KFSW_FWU_LITE_CSP
+	default 6144 if KFSW_GOLDEN_UPDATE
+	default 2048
+	range 1024 8192
+
+config KFSW_FWU_LITE_PRIORITY
+	int "Upload server thread priority"
+	depends on KFSW_FWU_LITE_CSP
+	default 3
+
+config KFSW_FWU_LITE_BLOCK_RETRIES
+	int "Times to repeat a block the node did not accept"
+	depends on KFSW_FWU_LITE_CSP
+	default 4
+	range 0 32
+
+menu "Golden recovery"
+
+config KFSW_GOLDEN
+	bool "Request Golden recovery on the next reboot"
+	depends on KFSW_BOOT_STORE
+	select MCUBOOT_BOOTUTIL_LIB
+	help
+	  Set the early flash boot budget to zero. MCUboot validates and runs
+	  Golden in place, after completing swaps and reverts.
+
+config KFSW_GOLDEN_UPDATE
+	bool "Allow ground replacement of Golden in orbit"
+	depends on KFSW_FWU_LITE && !KFSW_GOLDEN_IMAGE && !KFSW_FWU_RECOVERY
+	depends on (BOOTLOADER_MCUBOOT && MCUBOOT_IMG_MANAGER) || (ZTEST && ARCH_POSIX)
+	default n
+	select KFSW_EVENT
+	select MCUBOOT_BOOTUTIL_LIB
+	select PSA_WANT_ALG_ECDSA
+	select PSA_WANT_ECC_SECP_R1_256
+	select PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY
+	help
+	  Stage through FWU lite, then explicitly replace Golden from confirmed
+	  flight only, with no pending swap and B041 activation authority.
+	  Validate the P-256 signature with this image's MCUboot signing public
+	  key and Golden bounds/vector before erasing. This is non-atomic:
+	  a power cut can leave Golden invalid; MCUboot retains valid flight.
+	  No downgrade guard is required (owner decision B019/B020, 2026-12-05).
+	  PROVISIONAL: support the NUCLEO swap layout and ECDSA P-256 only;
+	  use a 6144-byte upload server stack by default when enabled.
+	  Not available in Golden itself. Disabled builds contain no writer.
+
+config KFSW_GOLDEN_IMAGE
+	bool "This is the Golden recovery image"
+	help
+	  Recovery stays latched and never refills its own boot budget.
+	  Activation of a replacement flight image refills the budget.
+
+endmenu
+
+menu "Boot policy"
+
+config KFSW_BOOT_BUDGET
+	bool "Refill the boot budget after a stable flight run"
+	depends on KFSW_BOOT_STORE && !KFSW_GOLDEN_IMAGE
+	help
+	  MCUboot consumes attempts before jumping, including commanded resets.
+	  This service schedules only the stable-run refill.
+
+config KFSW_BOOT_BUDGET_STABLE_S
+	int "Stable run that refills the boot budget, in seconds"
+	depends on KFSW_BOOT_BUDGET
+	default 600
+	range 0 86400
+	help
+	  Refill the budget once the image has run this long. With
+	  KFSW_HEALTH the window must also pass with supervision running and
+	  no deadline fault, or the check waits for another whole window. The
+	  budget then counts startups that never became stable, not every
+	  reset of a healthy image. 0 leaves refills to an update and to the
+	  ground.
+
+config KFSW_BOOT_CONFIRM_AT_START
+	bool "Confirm the running image once it has started"
+	depends on KFSW_HEALTH
+	default n
+	depends on BOOTLOADER_MCUBOOT && MCUBOOT_IMG_MANAGER && !KFSW_GOLDEN_IMAGE
+	help
+	  Reaching the end of startup confirms a trial in slot0. An image that
+	  an operator confirms should leave this off. Golden executes in place
+	  and must never confirm slot0.
+
+endmenu
+
+menuconfig KFSW_HEALTH
 	bool "K-FSW health monitoring"
 	depends on KFSW_WATCHDOG
 	help
@@ -816,11 +977,6 @@ config KFSW_HEALTH_TIMING_SAMPLES
 	default 24
 	range 1 64
 
-# The supervisor diagnoses the system workqueue, so the queue must be
-# preemptible and below it (checked at build time in health.c).
-configdefault SYSTEM_WORKQUEUE_PRIORITY
-	default 2 if KFSW_HEALTH_QUEUE_HEARTBEAT
-
 config KFSW_HEALTH_SLOTS
 	bool "Per-component health parameters"
 	depends on KFSW_HEALTH && KFSW_PARAM
@@ -839,105 +995,12 @@ config KFSW_HEALTH_SLOTS_HEADER
 	  the slot's offsets on the wire, so it is never reused or
 	  renumbered.
 
-config KFSW_FWU_LITE
-	bool "K-FSW lightweight firmware upload"
-	depends on KFSW_FWU
-	select CRC
-	help
-	  Direct CSP path for uploading a firmware image, next to the file
-	  transfer route. Both use the same update service, and while one
-	  transfer runs the other gets busy. Each block has its own checksum.
+# The supervisor diagnoses the system workqueue, so the queue must be
+# preemptible and below it (checked at build time in health.c).
+configdefault SYSTEM_WORKQUEUE_PRIORITY
+	default 2 if KFSW_HEALTH_QUEUE_HEARTBEAT
 
-config KFSW_FWU_LITE_BLOCK_SIZE
-	int "Image block size in bytes"
-	depends on KFSW_FWU_LITE
-	default 160
-	range 16 512
-	help
-	  Payload of one block, the same as the file transfer chunk so a block
-	  fits one CSP buffer. Every block except the last must have this size.
-
-config KFSW_FWU_LITE_CSP
-	bool "Serve lightweight firmware upload over CSP"
-	depends on KFSW_FWU_LITE
-	depends on KFSW_CSP
-	default y
-	help
-	  Bind the upload server to a CSP port and add the sending side. The
-	  unit tests build the protocol without it.
-
-config KFSW_FWU_LITE_CSP_PORT
-	int "CSP port for firmware upload"
-	depends on KFSW_FWU_LITE_CSP
-	default 13
-	range 1 CSP_PORT_MAX_BIND
-	help
-	  Ports in use: 9 file transfer, 10 parameter transactions, 11 commands,
-	  12 parameter list, 14 housekeeping. Port 0 is libcsp's own management
-	  protocol and 1 is its ping.
-
-config KFSW_FWU_LITE_RDP
-	bool "Use reliable delivery for firmware upload"
-	depends on KFSW_FWU_LITE_CSP
-	default n
-	help
-	  Off by default. Blocks are already checked and resent, and RDP adds
-	  timeouts that can stall a transfer on a bad link.
-
-config KFSW_FWU_LITE_TIMEOUT_MS
-	int "Reply timeout in milliseconds"
-	depends on KFSW_FWU_LITE_CSP
-	default 8000
-	range 100 60000
-
-config KFSW_FWU_LITE_HOST_FILES
-	bool "Read images straight from the host filesystem"
-	depends on KFSW_FWU_LITE_CSP
-	depends on ARCH_POSIX
-	default y
-	help
-	  On a node running as a host process, send an image from a host path
-	  without copying it into the simulated flash. Paths under the node's
-	  mount point are node files; any other path is a host file.
-
-config KFSW_FWU_LITE_STACK_SIZE
-	int "Upload server stack size in bytes"
-	depends on KFSW_FWU_LITE_CSP
-	default 6144 if KFSW_GOLDEN_UPDATE
-	default 2048
-	range 1024 8192
-
-config KFSW_FWU_LITE_PRIORITY
-	int "Upload server thread priority"
-	depends on KFSW_FWU_LITE_CSP
-	default 3
-
-config KFSW_FWU_LITE_BLOCK_RETRIES
-	int "Times to repeat a block the node did not accept"
-	depends on KFSW_FWU_LITE_CSP
-	default 4
-	range 0 32
-
-config KFSW_FTP_FIRMWARE_PATH
-	string "Reserved upload path that routes to the firmware slot"
-	depends on KFSW_FWU_STANDARD
-	depends on KFSW_FTP
-	default "firmware.bin"
-	help
-	  A put to this path in the transfer root is written to the firmware
-	  update slot instead of the filesystem. The file is never stored, and
-	  MCUboot rejects an image without a valid signature.
-
-config KFSW_FWU_STREAM_BUFFER_SIZE
-	int "Flash write buffer size in bytes"
-	depends on KFSW_FWU
-	default 512
-	range 64 4096
-	help
-	  Staging buffer between arriving chunks and the flash write block. Must
-	  be a multiple of the flash write block size.
-
-config KFSW_FBO
+menuconfig KFSW_FBO
 	bool "File based operations"
 	depends on KFSW_COMMAND && KFSW_STORAGE
 	select KFSW_EVENT
@@ -1083,7 +1146,7 @@ config KFSW_FBO_PRIORITY
 	help
 	  Below the router and the servers.
 
-config KFSW_SCRUB
+menuconfig KFSW_SCRUB
 	bool "K-FSW image scrub"
 	depends on KFSW_FWU
 	depends on FLASH_MAP
@@ -1111,7 +1174,7 @@ config KFSW_SCRUB_PERIOD_MS
 
 endif # KFSW_SCRUB
 
-config KFSW_RESMON
+menuconfig KFSW_RESMON
 	bool "K-FSW resource monitor"
 	select INIT_STACKS
 	select THREAD_STACK_INFO
@@ -1154,7 +1217,7 @@ config KFSW_RESMON_ALERT_PERCENT
 
 endif # KFSW_RESMON
 
-config KFSW_LIMITS
+menuconfig KFSW_LIMITS
 	bool "K-FSW parameter limits"
 	depends on KFSW_PARAM
 	depends on KFSW_FBO
@@ -1206,7 +1269,7 @@ config KFSW_LIMITS_FILE
 
 endif # KFSW_LIMITS
 
-config KFSW_GNDWDT
+menuconfig KFSW_GNDWDT
 	bool "K-FSW ground watchdog"
 	select KFSW_COMMAND
 	help
@@ -1259,7 +1322,7 @@ config KFSW_GNDWDT_ENABLED_AT_START
 
 endif # KFSW_GNDWDT
 
-config KFSW_HK
+menuconfig KFSW_HK
 	bool "K-FSW housekeeping service"
 	depends on KFSW_PARAM
 	help
@@ -1446,7 +1509,7 @@ config KFSW_HK_PERSISTENCE
 
 endif # KFSW_HK
 
-config KFSW_REMEXEC
+menuconfig KFSW_REMEXEC
 	bool "K-FSW remote shell execution"
 	depends on KFSW_CSP
 	depends on SHELL
@@ -1519,40 +1582,3 @@ config KFSW_REMEXEC_SERVER_PRIORITY
 endif # KFSW_REMEXEC
 
 endmenu
-
-config KFSW_EVENT_EVIDENCE_DEPTH
-	int "Additional event fault/recovery records"
-	depends on KFSW_EVENT
-	range 1 16
-	default 4
-	help
-	  PROVISIONAL B067 default: four records for the explicit fault and
-	  recovery set. Its oldest record is replaced when this pool fills.
-	  PROVISIONAL boot reservations: one reset and one lastwords slot,
-	  independent of each other and of the fault pool. These slots are
-	  additional to ordinary capacity, including at minimum ordinary depth.
-
-config KFSW_JOURNAL_EVIDENCE_DEPTH
-	int "Additional journal fault/recovery records"
-	depends on KFSW_JOURNAL
-	range 1 16
-	default 4
-	help
-	  PROVISIONAL B067 default: four records for the explicit fault and
-	  recovery set in both the admission queue and durable store. A full
-	  queue refuses incoming evidence; disk rotation replaces the oldest
-	  fault record. PROVISIONAL boot reservations: one reset and one
-	  lastwords slot, independent of each other and of the fault pool.
-	  These are additional to ordinary capacity even at its minimum depth.
-
-config KFSW_LOG_HISTORY_EVIDENCE_DEPTH
-	int "Additional log fault/recovery records"
-	depends on KFSW_LOG_HISTORY
-	range 1 16
-	default 4
-	help
-	  PROVISIONAL B067 default: four explicitly captured fault and recovery
-	  messages. Its oldest record is replaced when this pool fills.
-	  PROVISIONAL boot reservations: one reset and one lastwords slot,
-	  independent of each other and of the fault pool. These slots are
-	  additional to ordinary capacity, including at minimum ordinary depth.

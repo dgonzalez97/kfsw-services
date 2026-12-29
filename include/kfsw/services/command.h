@@ -100,6 +100,9 @@ enum kfsw_command_event {
 #define KFSW_COMMAND_FLAG_MUTATING BIT(0)
 /** Irreversible effects require ingress authority before the handler runs. */
 #define KFSW_COMMAND_FLAG_IRREVERSIBLE BIT(1)
+/** With IRREVERSIBLE: the first argument is this node's PIN, as text. It is
+ * checked before the handler runs and replaces the ingress allowlist. */
+#define KFSW_COMMAND_FLAG_PIN BIT(2)
 
 /** Longest claim owner name, including the terminator. */
 #define KFSW_COMMAND_CLAIM_NAME_MAX 32U

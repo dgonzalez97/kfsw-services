@@ -40,7 +40,7 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache,
 	struct kfsw_command_ticket *free_entry = NULL;
 	struct kfsw_command_arg args[KFSW_COMMAND_MAX_ARGS];
 	char text[KFSW_COMMAND_MAX_ARGS][KFSW_COMMAND_MAX_TEXT_SIZE + 1U];
-	struct kfsw_command_info info;
+	struct kfsw_command_info info = {0};
 	bool collision = false;
 	int count;
 
@@ -54,7 +54,9 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache,
 		result->status = KFSW_COMMAND_INVALID_ARGUMENT;
 		return;
 	}
+	/* A PIN is in the arguments; it is checked once they are decoded. */
 	if (kfsw_command_is_irreversible(request->command_id, &info) &&
+	    (info.flags & KFSW_COMMAND_FLAG_PIN) == 0U &&
 	    kfsw_authority_check(info.authority, info.id, source) != 0) {
 		result->status = KFSW_COMMAND_DENIED;
 		strcpy(result->detail, "ingress authority refused");
@@ -109,6 +111,19 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache,
 		if (count < 0) {
 			result->status = KFSW_COMMAND_INVALID_ARGUMENT;
 			return;
+		}
+		/* Without the PIN a sender may not even hold a ticket. */
+		if ((info.flags & KFSW_COMMAND_FLAG_PIN) != 0U) {
+			const char *pin = (count > 0 && args[0].type == KFSW_COMMAND_TYPE_TEXT)
+						  ? args[0].value.text
+						  : "";
+
+			if (kfsw_authority_check_pin(info.authority, info.id, source, pin,
+						     strlen(pin)) != 0) {
+				result->status = KFSW_COMMAND_DENIED;
+				strcpy(result->detail, "wrong pin");
+				return;
+			}
 		}
 		entry = free_entry;
 		memset(entry, 0, sizeof(*entry));

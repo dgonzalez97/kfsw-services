@@ -237,7 +237,7 @@ static csp_conn_t *connect_node(uint16_t node)
 }
 
 static int control(uint16_t node, uint8_t opcode, const struct kfsw_fwu_handle *handle,
-		   struct kfsw_fwu_status *status)
+		   const char *pin, struct kfsw_fwu_status *status)
 {
 	struct kfsw_fwu_lite_message request;
 	csp_conn_t *connection;
@@ -247,9 +247,16 @@ static int control(uint16_t node, uint8_t opcode, const struct kfsw_fwu_handle *
 	    (handle == NULL && opcode != KFSW_FWU_LITE_OP_STATUS)) {
 		return -EINVAL;
 	}
+	if (pin != NULL && strlen(pin) != KFSW_AUTHORITY_PIN_SIZE) {
+		return -EINVAL;
+	}
 	result = next_request(&request, opcode, handle);
 	if (result != 0) {
 		return result;
+	}
+	if (pin != NULL) {
+		request.data = (const uint8_t *)pin;
+		request.data_size = KFSW_AUTHORITY_PIN_SIZE;
 	}
 	connection = connect_node(node);
 	if (connection == NULL) {
@@ -263,40 +270,40 @@ static int control(uint16_t node, uint8_t opcode, const struct kfsw_fwu_handle *
 int kfsw_fwu_lite_remote_status(uint16_t node, const struct kfsw_fwu_handle *handle,
 				struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_STATUS, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_STATUS, handle, NULL, status);
 }
 
 int kfsw_fwu_lite_remote_verify(uint16_t node, const struct kfsw_fwu_handle *handle,
 				struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_VERIFY, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_VERIFY, handle, NULL, status);
 }
 
 int kfsw_fwu_lite_remote_activate(uint16_t node, const struct kfsw_fwu_handle *handle,
-				  struct kfsw_fwu_status *status)
+				  const char *pin, struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_START_FLASHING, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_START_FLASHING, handle, pin, status);
 }
 
 int kfsw_fwu_lite_remote_golden(uint16_t node, const struct kfsw_fwu_handle *handle,
-				struct kfsw_fwu_status *status)
+				const char *pin, struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_GOLDEN, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_GOLDEN, handle, pin, status);
 }
 
 int kfsw_fwu_lite_remote_abort(uint16_t node, const struct kfsw_fwu_handle *handle,
 			       struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_ABORT, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_ABORT, handle, NULL, status);
 }
 
-int kfsw_fwu_lite_start_flashing(uint16_t node)
+int kfsw_fwu_lite_start_flashing(uint16_t node, const char *pin)
 {
 	struct kfsw_fwu_status status = {0};
 	int result = kfsw_fwu_lite_remote_status(node, NULL, &status);
 	struct kfsw_fwu_handle handle = status.handle;
 
-	return result == 0 ? kfsw_fwu_lite_remote_activate(node, &handle, &status) : result;
+	return result == 0 ? kfsw_fwu_lite_remote_activate(node, &handle, pin, &status) : result;
 }
 /*
  * The image can be a node file or, on a host process, a host file. Paths under
@@ -502,13 +509,39 @@ out:
 	return result;
 }
 
+static int begin(csp_conn_t *connection, const struct kfsw_fwu_image *image,
+		 struct kfsw_fwu_status *status)
+{
+	uint8_t descriptor[KFSW_FWU_LITE_DESCRIPTOR_SIZE];
+	struct kfsw_fwu_lite_message request;
+	int result;
+
+	kfsw_fwu_lite_pack_image(image, descriptor);
+	for (unsigned int attempt = 0U;; attempt++) {
+		uint32_t resent = 0U;
+
+		result = next_request(&request, KFSW_FWU_LITE_OP_BEGIN, NULL);
+		if (result != 0) {
+			return result;
+		}
+		request.transfer_id = request.request_id;
+		request.data = descriptor;
+		request.data_size = sizeof(descriptor);
+		result = retry(connection, &request, status, image, UINT32_MAX, 0U, &resent);
+		/* Numbers restart with this node, so the first can match a transfer aborted
+		 * before the restart. After a resend it may be this one that was aborted. */
+		if (result != -ESTALE || resent != 0U || attempt != 0U) {
+			return result;
+		}
+	}
+}
+
 int kfsw_fwu_lite_send_file(uint16_t node, const char *path, struct kfsw_fwu_status *receipt,
 			    uint32_t *blocks_resent)
 {
 	struct kfsw_fwu_image image;
 	struct kfsw_fwu_status status = {0};
 	struct kfsw_fwu_lite_message request;
-	uint8_t descriptor[KFSW_FWU_LITE_DESCRIPTOR_SIZE];
 	csp_conn_t *connection;
 	int result;
 
@@ -534,14 +567,7 @@ int kfsw_fwu_lite_send_file(uint16_t node, const char *path, struct kfsw_fwu_sta
 		result = retry(connection, &request, &status, NULL, UINT32_MAX, 0U, NULL);
 	}
 	if (result == -ENOENT) {
-		result = next_request(&request, KFSW_FWU_LITE_OP_BEGIN, NULL);
-		if (result == 0) {
-			request.transfer_id = request.request_id;
-			kfsw_fwu_lite_pack_image(&image, descriptor);
-			request.data = descriptor;
-			request.data_size = sizeof(descriptor);
-			result = retry(connection, &request, &status, &image, UINT32_MAX, 0U, NULL);
-		}
+		result = begin(connection, &image, &status);
 	}
 	if (result == 0 && !kfsw_fwu_lite_same_image(&image, &status.image)) {
 		result = -ESTALE;

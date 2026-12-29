@@ -10,6 +10,9 @@
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/util.h>
 
+#if CONFIG_KFSW_COMMAND_CSP
+#include <kfsw/comms/csp.h>
+#endif
 #include <kfsw/platform/time.h>
 #include <kfsw/services/command.h>
 #include <kfsw/services/fbo.h>
@@ -43,10 +46,15 @@ struct slot {
 	struct kfsw_fbo_schedule_entry entry;
 	/** Relative entry: monotonic millisecond it is due. */
 	int64_t due_uptime_ms;
+	/** Which finished entry is older; zero for one read back at boot. */
+	uint32_t finished;
 	bool used;
 };
 
 static struct slot slots[CONFIG_KFSW_FBO_SCHEDULE_ENTRIES];
+/* The finished entry an add replaces, kept until the add is saved. */
+static struct slot replaced;
+static uint32_t finished_count;
 static K_MUTEX_DEFINE(queue_lock);
 static K_SEM_DEFINE(wake, 0, 1);
 
@@ -208,6 +216,33 @@ static bool live(const struct slot *slot)
 {
 	return slot->used && ((slot->entry.status == KFSW_FBO_ENTRY_SCHEDULED) ||
 			      (slot->entry.status == KFSW_FBO_ENTRY_RUNNING));
+}
+
+/* Record the end of an entry, so the oldest result is the first to give way. */
+static void finish(struct slot *slot, enum kfsw_fbo_entry_status status)
+{
+	slot->entry.status = status;
+	slot->finished = ++finished_count;
+}
+
+/*
+ * A free slot, or the oldest finished one: a result nobody has cleared must not
+ * keep the node from acting. ARRAY_SIZE(slots) when every entry is still live.
+ */
+static size_t slot_for_add(void)
+{
+	size_t oldest = ARRAY_SIZE(slots);
+
+	for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
+		if (!slots[index].used) {
+			return index;
+		}
+		if (!live(&slots[index]) && ((oldest == ARRAY_SIZE(slots)) ||
+					     (slots[index].finished < slots[oldest].finished))) {
+			oldest = index;
+		}
+	}
+	return oldest;
 }
 
 #if CONFIG_KFSW_FBO_SCHEDULE_PERSIST
@@ -482,6 +517,19 @@ int kfsw_fbo_schedule_set_latency_s(uint32_t seconds)
 	return 0;
 }
 
+/* Zero is this node, and so is its own address: neither goes over a link. */
+static bool is_this_node(uint16_t node)
+{
+#if CONFIG_KFSW_COMMAND_CSP
+	struct kfsw_csp_info csp;
+
+	if ((kfsw_csp_get_info(&csp) == 0) && (node == csp.address)) {
+		return true;
+	}
+#endif
+	return node == 0U;
+}
+
 int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t node,
 			  const char *line, uint16_t *index)
 {
@@ -489,7 +537,7 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	struct kfsw_command_info info;
 	char text[KFSW_FBO_SCHEDULE_LINE_MAX];
 	size_t count = 0U;
-	size_t free_slot = ARRAY_SIZE(slots);
+	size_t free_slot;
 	int64_t now_utc = 0;
 	uint32_t hash;
 	uint32_t added_hash;
@@ -532,6 +580,11 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	strcpy(text, line);
 	k_mutex_lock(&queue_lock, K_FOREVER);
 	outcome = build(text, add_text, &info, args, &count);
+	/* A release here has no sender, so authority would refuse it when it came due. */
+	if ((outcome == 0) && is_this_node(node) &&
+	    ((info.flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) != 0U)) {
+		outcome = -EPERM;
+	}
 	if (outcome != 0) {
 		refusals++;
 		k_mutex_unlock(&queue_lock);
@@ -550,10 +603,8 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 			k_mutex_unlock(&queue_lock);
 			return -EEXIST;
 		}
-		if (!slots[slot].used && (free_slot == ARRAY_SIZE(slots))) {
-			free_slot = slot;
-		}
 	}
+	free_slot = slot_for_add();
 	if (free_slot == ARRAY_SIZE(slots)) {
 		refusals++;
 		k_mutex_unlock(&queue_lock);
@@ -562,6 +613,7 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 
 	struct slot *target = &slots[free_slot];
 
+	replaced = *target;
 	memset(target, 0, sizeof(*target));
 	strcpy(target->entry.line, line);
 	target->entry.index = (uint16_t)free_slot;
@@ -579,7 +631,7 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	target->used = true;
 	outcome = save_for(target);
 	if (outcome != 0) {
-		memset(target, 0, sizeof(*target));
+		*target = replaced;
 		refusals++;
 		k_mutex_unlock(&queue_lock);
 		return outcome;
@@ -607,7 +659,7 @@ int kfsw_fbo_schedule_cancel(uint16_t index)
 		/* Never claim to have stopped something that already fired. */
 		outcome = -EALREADY;
 	} else {
-		slots[index].entry.status = KFSW_FBO_ENTRY_CANCELLED;
+		finish(&slots[index], KFSW_FBO_ENTRY_CANCELLED);
 		outcome = save_for(&slots[index]);
 		if (outcome != 0) {
 			slots[index].entry.status = KFSW_FBO_ENTRY_SCHEDULED;
@@ -808,7 +860,7 @@ static int prepare_release(size_t index, bool utc_ok, int64_t utc,
 	int outcome = save_for(&slots[index]);
 
 	if (outcome != 0) {
-		slots[index].entry.status = KFSW_FBO_ENTRY_FAILED;
+		finish(&slots[index], KFSW_FBO_ENTRY_FAILED);
 		slots[index].entry.result = outcome;
 		last_error = outcome;
 		return outcome;
@@ -837,10 +889,10 @@ static void release(struct kfsw_fbo_schedule_entry *entry)
 	failed = (outcome != 0) ||
 		 ((result.status != KFSW_COMMAND_OK) && (result.status != KFSW_COMMAND_ACCEPTED));
 	if (failed) {
-		slots[index].entry.status = KFSW_FBO_ENTRY_FAILED;
+		finish(&slots[index], KFSW_FBO_ENTRY_FAILED);
 		last_error = outcome;
 	} else {
-		slots[index].entry.status = KFSW_FBO_ENTRY_COMPLETED;
+		finish(&slots[index], KFSW_FBO_ENTRY_COMPLETED);
 	}
 	/* Best effort: if this is lost, a reset reports the entry as cut short. */
 	(void)save();
@@ -897,7 +949,7 @@ static void sweep(bool utc_ok, int64_t utc)
 				continue;
 			}
 			if (lateness > (int64_t)latency_s) {
-				slot->entry.status = KFSW_FBO_ENTRY_OVERDUE;
+				finish(slot, KFSW_FBO_ENTRY_OVERDUE);
 				slot->entry.result = -ETIME;
 				if (overdues < UINT32_MAX) {
 					overdues++;

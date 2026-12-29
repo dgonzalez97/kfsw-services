@@ -150,13 +150,13 @@ struct kfsw_fwu_status {
 
 #if CONFIG_KFSW_GOLDEN_UPDATE
 /** Replace Golden from this verified session under the FWU lock. Enforces
- * transport provenance, ownership, confirmed flight, no pending swap, full
+ * this node's PIN, ownership, confirmed flight, no pending swap, full
  * signature and linked-body checks before erase. Repeated success is idempotent.
  * Accepted/completed/failed events and counters are independent of flight FWU.
  */
 int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
-			    const struct kfsw_command_source *source,
-			    struct kfsw_fwu_status *status);
+			    const struct kfsw_command_source *source, const char *pin,
+			    size_t pin_size, struct kfsw_fwu_status *status);
 #endif
 
 /**
