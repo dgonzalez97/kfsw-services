@@ -492,6 +492,7 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	size_t free_slot = ARRAY_SIZE(slots);
 	int64_t now_utc = 0;
 	uint32_t hash;
+	uint32_t added_hash;
 	int outcome;
 
 	if ((line == NULL) || (index == NULL) || (line[0] == '\0') ||
@@ -538,7 +539,13 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	}
 	hash = content_hash((uint8_t)kind, when, node, line);
 	for (size_t slot = 0U; slot < ARRAY_SIZE(slots); slot++) {
-		if (live(&slots[slot]) && (slots[slot].entry.content_hash == hash)) {
+		const struct kfsw_fbo_schedule_entry *entry = &slots[slot].entry;
+
+		if (live(&slots[slot]) && (entry->content_hash == hash) &&
+		    (entry->kind == (uint8_t)kind) && (entry->node == node) &&
+		    ((kind == KFSW_FBO_TIME_RELATIVE) ? ((int64_t)entry->delay_s == when)
+						      : (entry->due_utc == when)) &&
+		    (strcmp(entry->line, line) == 0)) {
 			*index = (uint16_t)slot;
 			k_mutex_unlock(&queue_lock);
 			return -EEXIST;
@@ -578,10 +585,11 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 		return outcome;
 	}
 	*index = (uint16_t)free_slot;
+	added_hash = queue_hash();
 	k_mutex_unlock(&queue_lock);
 
 	k_sem_give(&wake);
-	kfsw_log_info("FBO: entry %u scheduled, %s, queue 0x%08x", *index, line, queue_hash());
+	kfsw_log_info("FBO: entry %u scheduled, %s, queue 0x%08x", *index, line, added_hash);
 	return 0;
 }
 
@@ -788,36 +796,36 @@ static void invoke(struct kfsw_fbo_schedule_entry *entry, int *outcome,
 #endif
 }
 
-static void release(size_t index, bool utc_ok, int64_t utc)
+static int prepare_release(size_t index, bool utc_ok, int64_t utc,
+			   struct kfsw_fbo_schedule_entry *entry)
 {
-	struct kfsw_command_result result = {0};
-	struct kfsw_fbo_schedule_entry entry;
-	bool failed;
-	int outcome;
-
-	k_mutex_lock(&queue_lock, K_FOREVER);
 	slots[index].entry.status = KFSW_FBO_ENTRY_RUNNING;
 	slots[index].entry.released_utc = utc_ok ? utc : 0;
 	if (releases < UINT32_MAX) {
 		releases++;
 	}
-	/* Saved as running before the command runs. Released with nothing saved,
-	 * a reset during the command would release it a second time. */
-	outcome = save_for(&slots[index]);
+	/* Persist RUNNING before the effect, so a reset cannot release it twice. */
+	int outcome = save_for(&slots[index]);
+
 	if (outcome != 0) {
 		slots[index].entry.status = KFSW_FBO_ENTRY_FAILED;
 		slots[index].entry.result = outcome;
 		last_error = outcome;
-		k_mutex_unlock(&queue_lock);
-		kfsw_log_error("FBO: entry %u not released, its start was not saved (%d)",
-			       (unsigned int)index, outcome);
-		return;
+		return outcome;
 	}
-	entry = slots[index].entry;
-	k_mutex_unlock(&queue_lock);
+	*entry = slots[index].entry;
+	return 0;
+}
+
+static void release(struct kfsw_fbo_schedule_entry *entry)
+{
+	struct kfsw_command_result result = {0};
+	size_t index = entry->index;
+	bool failed;
+	int outcome;
 
 	kfsw_fbo_note(KFSW_FBO_EVENT_RELEASED, KFSW_EVENT_INFO, (uint16_t)index);
-	invoke(&entry, &outcome, &result);
+	invoke(entry, &outcome, &result);
 
 	k_mutex_lock(&queue_lock, K_FOREVER);
 	slots[index].entry.result = outcome;
@@ -839,9 +847,9 @@ static void release(size_t index, bool utc_ok, int64_t utc)
 	k_mutex_unlock(&queue_lock);
 	if (failed) {
 		kfsw_log_error("FBO: entry %u released %s and failed (%d)", (unsigned int)index,
-			       entry.line, outcome);
+			       entry->line, outcome);
 	} else {
-		kfsw_log_info("FBO: entry %u released %s", (unsigned int)index, entry.line);
+		kfsw_log_info("FBO: entry %u released %s", (unsigned int)index, entry->line);
 	}
 }
 
@@ -911,12 +919,23 @@ static void sweep(bool utc_ok, int64_t utc)
 			/* Best effort: a lost mark is made again after a reset. */
 			(void)save();
 		}
-		k_mutex_unlock(&queue_lock);
 		if (candidate == ARRAY_SIZE(slots)) {
+			k_mutex_unlock(&queue_lock);
 			return;
 		}
-		release(candidate, utc_ok, utc);
+		struct kfsw_fbo_schedule_entry entry;
+		int outcome = prepare_release(candidate, utc_ok, utc, &entry);
+
+		k_mutex_unlock(&queue_lock);
+		if (outcome == 0) {
+			release(&entry);
+		} else {
+			kfsw_log_error("FBO: entry %u not released, its start was not saved (%d)",
+				       (unsigned int)candidate, outcome);
+		}
 		released++;
+		mono = (int64_t)kfsw_time_monotonic_ms();
+		utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
 	}
 }
 

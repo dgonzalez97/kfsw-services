@@ -140,3 +140,15 @@ uint32_t kfsw_authority_refusals(void)
 {
 	return (uint32_t)atomic_get(&refusals);
 }
+
+bool kfsw_authority_clock_write(uint16_t node, const char *interface, bool authenticated)
+{
+	const struct kfsw_command_source source = {
+		.node = node,
+		.interface = interface,
+		.authenticated = authenticated,
+		.via_csp = true,
+	};
+
+	return kfsw_authority_check(KFSW_AUTHORITY_IRREVERSIBLE, 0U, &source) == 0;
+}

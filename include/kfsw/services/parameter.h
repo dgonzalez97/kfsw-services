@@ -175,6 +175,9 @@ struct kfsw_param_table_info {
  */
 #define KFSW_PARAM_FLAG_LIVE 0x00020000UL
 
+/** Remote writes require activation authority; local writes remain permitted. */
+#define KFSW_PARAM_FLAG_ACTIVATION 0x00100000UL
+
 /** Parameter may be configured locally, but remote writes are refused. */
 #define KFSW_PARAM_FLAG_LOCAL_ONLY 0x00040000UL
 
@@ -463,7 +466,9 @@ int kfsw_param_remote_get(uint16_t node, const char *name, struct kfsw_param_val
  * names are resolved before anything is requested. Returns 0 with every value
  * filled, or an errno if any value is missing.
  * Only -ETIMEDOUT is retried, with at most three total read attempts within
- * the original budget. Earlier batches may be read again; this is not a snapshot.
+ * the original budget. When less than two receive limits remain, a receive waits
+ * for half of the time left, so that a lost reply can still be asked for again.
+ * Earlier batches may be read again; this is not a snapshot.
  */
 int kfsw_param_remote_get_many(uint16_t node, const char *const *names, size_t count,
 			       struct kfsw_param_value *values);
@@ -478,7 +483,11 @@ int kfsw_param_remote_get_many_until(uint16_t node, const char *const *names, si
 int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, void *context,
 				  int64_t deadline);
 
-/** Write a scalar parameter on a selected CSP node. */
+/**
+ * Write a scalar parameter on a selected CSP node.
+ * @retval -EACCES The descriptor is read-only.
+ * @retval -EPERM The remote node refused activation authority.
+ */
 int kfsw_param_remote_set(uint16_t node, const char *name, const struct kfsw_param_value *value);
 
 /** Visit a node's descriptors. Copy borrowed strings before the callback returns. */

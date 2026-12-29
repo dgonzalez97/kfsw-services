@@ -25,6 +25,7 @@
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_PARAM
 #include <kfsw/services/log.h>
 #include <kfsw/services/parameter.h>
+#include <kfsw/services/authority.h>
 
 #include "parameter_internal.h"
 
@@ -58,6 +59,8 @@
 #define KFSW_PARAM_LIST_CHANGED 2U
 #define KFSW_PARAM_REMOTE_BATCH_MAX 16U
 #define KFSW_PARAM_READ_MAX_ATTEMPTS 3U
+/* Shortest wait: one exchange at 4800 baud. Three fit in a one-second budget. */
+#define KFSW_PARAM_READ_WAIT_MIN_MS 220U
 #define KFSW_PARAM_REPLY_MAX_PACKETS 64U
 #define KFSW_PARAM_HWID_ANY 1234U
 #define KFSW_PARAM_LIST_SOCKET_OPTIONS CSP_SO_CRC32REQ
@@ -341,7 +344,7 @@ static void fill_info(const param_t *param, struct kfsw_param_info *info)
 	info->read_only = (param->mask & PM_READONLY) != 0U;
 }
 
-static bool push_allowed(csp_packet_t *packet)
+static int push_allowed(csp_packet_t *packet)
 {
 	param_queue_t queue = {0};
 	mpack_reader_t reader;
@@ -352,9 +355,16 @@ static bool push_allowed(csp_packet_t *packet)
 	const struct kfsw_param_entry *fallible = NULL;
 	union kfsw_param_scalar proposed = {0};
 	bool response;
+	bool authorized = false;
+	const struct kfsw_command_source source = {
+		.node = packet->id.src,
+		.via_csp = true,
+		.authenticated = (packet->id.flags & CSP_FHMAC) != 0U,
+		.interface = kfsw_csp_packet_ingress(packet),
+	};
 
 	if (packet->length < 2U) {
-		return false;
+		return -EINVAL;
 	}
 
 	switch (packet->data[0]) {
@@ -368,7 +378,7 @@ static bool push_allowed(csp_packet_t *packet)
 		break;
 	case PARAM_PUSH_REQUEST_V2_HWID:
 		if (packet->length < (2U + sizeof(uint32_t))) {
-			return false;
+			return -EINVAL;
 		}
 		uint32_t hwid;
 		__attribute__((weak)) int serial_get(void);
@@ -376,12 +386,12 @@ static bool push_allowed(csp_packet_t *packet)
 		memcpy(&hwid, &packet->data[packet->length - sizeof(hwid)], sizeof(hwid));
 		if ((serial_get != NULL) && (hwid != (uint32_t)serial_get()) &&
 		    (hwid != KFSW_PARAM_HWID_ANY)) {
-			return false;
+			return -EINVAL;
 		}
 		version = 2;
 		break;
 	default:
-		return true;
+		return 0;
 	}
 
 	response =
@@ -409,13 +419,13 @@ static bool push_allowed(csp_packet_t *packet)
 			if (mpack_reader_error(&peek) != mpack_ok ||
 			    (first && (header & BIT(14)) == 0U) || (header & BIT(10)) != 0U ||
 			    ((header & BIT(11)) != 0U && (header & BIT(13)) == 0U)) {
-				return false;
+				return -EINVAL;
 			}
 		}
 		param_deserialize_id(&reader, &id, &node, &timestamp, &offset, &queue);
 		first = false;
 		if (mpack_reader_error(&reader) != mpack_ok) {
-			return false;
+			return -EINVAL;
 		}
 
 		/* Match param_queue_apply(), including cached responses from a peer. */
@@ -423,33 +433,40 @@ static bool push_allowed(csp_packet_t *packet)
 		if ((param == NULL) ||
 		    ((param->mask & (PM_READONLY | KFSW_PARAM_FLAG_LOCAL_ONLY)) != 0U) ||
 		    (offset < -1) || (offset > 0)) {
-			return false;
+			return -EINVAL;
 		}
 
 		bool array = mpack_peek_tag(&reader).type == mpack_type_array;
 
 		if (array && mpack_expect_array(&reader) != 1U) {
-			return false;
+			return -EINVAL;
 		}
 		if (decode_value(&reader, param, &value) != 0) {
-			return false;
+			return -EINVAL;
 		}
 		if (array) {
 			mpack_done_array(&reader);
 		}
 		if (mpack_reader_error(&reader) != mpack_ok) {
-			return false;
+			return -EINVAL;
 		}
 		count++;
 		if (*param->node == node_self) {
 			const struct kfsw_param_entry *entry = kfsw_param_find_id(param->id);
 
 			if (response) {
-				return false;
+				return -EINVAL;
+			}
+			if (!authorized && (entry->info.flags & KFSW_PARAM_FLAG_ACTIVATION) != 0U) {
+				if (kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, &source) !=
+				    0) {
+					return -EACCES;
+				}
+				authorized = true;
 			}
 			if (kfsw_param_validate_entry(entry, &value) != 0) {
 				kfsw_log_warning("Remote parameter '%s' refused", param->name);
-				return false;
+				return -EINVAL;
 			}
 			if (entry->definition->apply != NULL) {
 				fallible = entry;
@@ -462,17 +479,17 @@ static bool push_allowed(csp_packet_t *packet)
 		if (count != 1U) {
 			kfsw_log_warning("Remote parameter '%s' requires a standalone write",
 					 fallible->info.name);
-			return false;
+			return -EINVAL;
 		}
 		int result = fallible->definition->apply(&proposed);
 
 		if (result != 0) {
 			kfsw_log_warning("Remote parameter '%s' application failed: %d",
 					 fallible->info.name, result);
-			return false;
+			return -EINVAL;
 		}
 	}
-	return true;
+	return 0;
 }
 
 BUILD_ASSERT(CONFIG_KFSW_PARAM_VALUE_PRIORITY > CONFIG_KFSW_CSP_ROUTER_PRIORITY,
@@ -499,7 +516,9 @@ static void serve_values(csp_packet_t *packet)
 	}
 
 	kfsw_param_table_lock();
-	if (push_allowed(packet)) {
+	int result = push_allowed(packet);
+
+	if (result == 0) {
 		/* PUSH must apply against the state its validators inspected. */
 		if (packet->data[0] == PARAM_PULL_REQUEST ||
 		    packet->data[0] == PARAM_PULL_REQUEST_V2 ||
@@ -508,6 +527,11 @@ static void serve_values(csp_packet_t *packet)
 			kfsw_param_sample_all();
 		}
 		param_serve(packet);
+	} else if (result == -EACCES && !(packet->data[1] & PARAM_FLAG_NOACK)) {
+		packet->data[0] = PARAM_PUSH_RESPONSE;
+		packet->data[1] = KFSW_PARAM_PUSH_DENIED;
+		packet->length = 2U;
+		csp_sendto_reply(packet, packet, CSP_O_SAME);
 	} else {
 		csp_buffer_free(packet);
 	}
@@ -515,7 +539,7 @@ static void serve_values(csp_packet_t *packet)
 #if CONFIG_KFSW_PARAM_PERSISTENCE
 	/* A remote write of a persistent value is saved like a local one: after the
 	   table lock is released, and only when autosave is on. */
-	if (kfsw_param_take_persistent_accepted() && kfsw_param_autosave_enabled()) {
+	if (result == 0 && kfsw_param_take_persistent_accepted() && kfsw_param_autosave_enabled()) {
 		int result = kfsw_param_persist_save();
 
 		if (result != 0) {
@@ -1421,8 +1445,23 @@ static int decode_reply(uint16_t node, csp_packet_t *packet, const param_t *cons
 	return mpack_reader_error(&reader) == mpack_ok ? 0 : -EBADMSG;
 }
 
+/*
+ * How long one reply may take. Unless this is the last attempt, half of a short
+ * budget is kept back: a wait as long as the budget leaves no time to ask again.
+ */
+static uint32_t reply_wait_ms(int64_t deadline, unsigned int attempt)
+{
+	uint32_t remaining = remaining_ms(deadline);
+	uint32_t half = remaining / 2U;
+
+	if (attempt + 1U < KFSW_PARAM_READ_MAX_ATTEMPTS && half >= KFSW_PARAM_READ_WAIT_MIN_MS) {
+		remaining = half;
+	}
+	return MIN(remaining, (uint32_t)CONFIG_KFSW_PARAM_TIMEOUT_MS);
+}
+
 static int pull_remote_batch(uint16_t node, const param_t *const *params, size_t count,
-			     size_t *consumed, int64_t deadline, bool resend)
+			     size_t *consumed, int64_t deadline, unsigned int attempt)
 {
 	static struct kfsw_param_value staged[KFSW_PARAM_REMOTE_BATCH_MAX];
 	bool seen[KFSW_PARAM_REMOTE_BATCH_MAX] = {0};
@@ -1459,10 +1498,10 @@ static int pull_remote_batch(uint16_t node, const param_t *const *params, size_t
 		csp_buffer_free(packet);
 		return -ECONNREFUSED;
 	}
-	count_read_resend(resend);
+	count_read_resend(attempt != 0U);
 	csp_send(connection, packet);
 	for (size_t packets = 0; packets < KFSW_PARAM_REPLY_MAX_PACKETS; packets++) {
-		uint32_t remaining = MIN(remaining_ms(deadline), CONFIG_KFSW_PARAM_TIMEOUT_MS);
+		uint32_t remaining = reply_wait_ms(deadline, attempt);
 
 		packet = remaining == 0 ? NULL : csp_read(connection, remaining);
 		if (packet == NULL) {
@@ -1541,8 +1580,11 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
 
 	packet = remaining == 0 ? NULL : csp_read(connection, remaining);
 	if (packet != NULL) {
-		if ((packet->length >= 2U) && (packet->data[0] == PARAM_PUSH_RESPONSE) &&
-		    ((packet->data[1] & PARAM_FLAG_END) != 0U)) {
+		if (packet->length == 2U && packet->data[0] == PARAM_PUSH_RESPONSE &&
+		    packet->data[1] == KFSW_PARAM_PUSH_DENIED) {
+			result = -EPERM;
+		} else if ((packet->length >= 2U) && (packet->data[0] == PARAM_PUSH_RESPONSE) &&
+			   ((packet->data[1] & PARAM_FLAG_END) != 0U)) {
 			result = 0;
 		} else {
 			result = -EBADMSG;
@@ -1699,7 +1741,7 @@ static int find_remote(uint16_t node, const char *name, const param_t **found, i
 }
 
 static int get_many(uint16_t node, const char *const *names, size_t count,
-		    struct kfsw_param_value *values, int64_t deadline, bool resend)
+		    struct kfsw_param_value *values, int64_t deadline, unsigned int attempt)
 {
 	size_t done = 0U;
 
@@ -1719,7 +1761,7 @@ static int get_many(uint16_t node, const char *const *names, size_t count,
 			result = names[done + index] == NULL
 					 ? -EINVAL
 					 : find_remote(node, names[done + index], &window[index],
-						       deadline, resend);
+						       deadline, attempt != 0U);
 			if (result != 0) {
 				return result;
 			}
@@ -1729,7 +1771,7 @@ static int get_many(uint16_t node, const char *const *names, size_t count,
 			size_t consumed = 0U;
 
 			result = pull_remote_batch(node, &window[pulled], window_count - pulled,
-						   &consumed, deadline, resend);
+						   &consumed, deadline, attempt);
 			if (result != 0) {
 				return result;
 			}
@@ -1864,7 +1906,7 @@ int kfsw_param_remote_get_many_until(uint16_t node, const char *const *names, si
 		if (remaining_ms(deadline) == 0U) {
 			break;
 		}
-		result = get_many(node, names, count, values, deadline, attempt != 0U);
+		result = get_many(node, names, count, values, deadline, attempt);
 		if (result != -ETIMEDOUT) {
 			break;
 		}

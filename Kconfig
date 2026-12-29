@@ -666,6 +666,8 @@ config KFSW_BOOT_BUDGET_STABLE_S
 
 config KFSW_BOOT_CONFIRM_AT_START
 	bool "Confirm the running image once it has started"
+	depends on KFSW_HEALTH
+	default n
 	depends on BOOTLOADER_MCUBOOT && MCUBOOT_IMG_MANAGER && !KFSW_GOLDEN_IMAGE
 	help
 	  Reaching the end of startup confirms a trial in slot0. An image that

@@ -81,6 +81,7 @@ struct kfsw_hk_stats {
 	/** Runtime settings differ from the last successful snapshot. */
 	bool settings_dirty;
 	int last_save_error;
+	/** -EAGAIN while an older file waits for another node to give its widths. */
 	int last_load_error;
 	uint32_t failures;
 	uint32_t entries_failed;

@@ -48,8 +48,8 @@ struct kfsw_gndwdt_status {
 	/**
 	 * Times a check or reset could not be rescheduled; saturates.
 	 *
-	 * Non-zero means the countdown stopped being checked, so a lost ground
-	 * link would not be noticed. It is not expected to move.
+	 * Non-zero records failed scheduling even if a later retry succeeds.
+	 * A failed periodic check can leave the countdown unchecked.
 	 */
 	uint32_t reschedule_failures;
 	/** Source of the most recent valid feed, or zero. */
@@ -60,10 +60,14 @@ struct kfsw_gndwdt_status {
 	bool running;
 };
 
-/** Start the timer. The countdown begins now, not at boot. */
+/** Start the countdown. Returns scheduling errors with the service stopped. */
 int kfsw_gndwdt_start(void);
 
-/** Stop the timer, and cancel a reset already queued. */
+/**
+ * Stop and synchronously cancel checks and any queued reset. Returns -EBUSY
+ * during cancellation or after the reset handler commits to reboot, -EALREADY
+ * if stopped, or -EDEADLK from the system workqueue. Restart waits for cancellation.
+ */
 int kfsw_gndwdt_stop(void);
 
 /** Stable wire ID for ground_wtd, with one text argument: KFSWWSFK or get. */
@@ -78,8 +82,9 @@ extern const struct kfsw_command_definition_set kfsw_gndwdt_command_definitions;
 /**
  * @brief Check the timer once.
  *
- * @retval 0 The feed is recent enough, or the watchdog is stopped or disabled.
- * @retval -ETIMEDOUT The timeout has passed. The caller resets the node.
+ * @retval 0 The feed is recent, expiry is already latched, or the watchdog is stopped or disabled.
+ * @retval -ETIMEDOUT Expiry was latched atomically; later feeds are refused. The caller
+ * resets the node; the service worker schedules a latched reset if running.
  */
 int kfsw_gndwdt_evaluate(void);
 

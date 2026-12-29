@@ -51,7 +51,19 @@ struct kfsw_hk_due {
 
 int kfsw_hk_config_begin(void);
 int kfsw_hk_config_end(int result);
+
+/** Wire width of a value from its declaration; zero for a type HK can't carry. */
+size_t kfsw_hk_entry_width(enum kfsw_param_type type, uint16_t array_size);
+
+/**
+ * Check a definition and lay out its sample.
+ *
+ * With @p remote_widths NULL, another node is asked for the widths of its
+ * entries, which can take CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS. Otherwise those
+ * widths are used and no node is asked; a zero one gives -EAGAIN.
+ */
 int kfsw_hk_prepare_definition(uint8_t report, const struct kfsw_hk_entry *entries, size_t count,
+			       const uint16_t *remote_widths,
 			       struct kfsw_hk_definition *definition);
 void kfsw_hk_wake(void);
 bool kfsw_hk_schedule_take(uint8_t report, int64_t now, struct kfsw_hk_due *due);
@@ -91,6 +103,11 @@ void kfsw_hk_restore_end(int result);
 void kfsw_hk_restore_report(uint8_t report, const struct kfsw_hk_definition *definition,
 			    uint32_t period_ms);
 int kfsw_hk_persist_load(void);
+
+/** A saved file waits for another node, and no setting changed since. */
+bool kfsw_hk_restore_pending(void);
+/** Ask the other nodes and finish that restore. Blocks; HK thread only. */
+void kfsw_hk_persist_resolve(void);
 #endif
 
 #if CONFIG_KFSW_HK_STORE

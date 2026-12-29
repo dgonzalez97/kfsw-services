@@ -15,6 +15,8 @@ BUILD_ASSERT(CONFIG_KFSW_BOOT_ATTEMPTS_MAX == 3 || CONFIG_KFSW_BOOT_ATTEMPTS_MAX
 		     CONFIG_KFSW_BOOT_ATTEMPTS_MAX == 10,
 	     "boot attempt limit must be 3, 5 or 10");
 
+static bool recovery_pending;
+static bool runtime_started;
 static uint8_t attempts_left = UINT8_MAX;
 static uint8_t attempts_max = UINT8_MAX;
 /* Parameter writes and FWU installation share the same durable record. */
@@ -105,6 +107,9 @@ int kfsw_boot_budget_set_left(uint8_t left)
 
 	k_mutex_lock(&budget_lock, K_FOREVER);
 	result = attempts_max == UINT8_MAX ? load_budget() : 0;
+	if (result == 0 && recovery_pending && left > 0U) {
+		result = -EBUSY;
+	}
 	if (result == 0) {
 		result = left <= attempts_max ? save_budget(left, attempts_max) : -ERANGE;
 	}
@@ -135,7 +140,7 @@ int kfsw_boot_budget_refill(void)
 	k_mutex_lock(&budget_lock, K_FOREVER);
 	result = attempts_max == UINT8_MAX ? load_budget() : 0;
 	if (result == 0) {
-		result = save_budget(attempts_max, attempts_max);
+		result = recovery_pending ? -EBUSY : save_budget(attempts_max, attempts_max);
 	}
 	k_mutex_unlock(&budget_lock);
 	return result;
@@ -147,8 +152,36 @@ int kfsw_boot_budget_mark_stable(void)
 
 	k_mutex_lock(&budget_lock, K_FOREVER);
 	result = attempts_max == UINT8_MAX ? load_budget() : 0;
+	if (result == 0 && recovery_pending) {
+		result = -EBUSY;
+	}
 	if (result == 0 && attempts_left < attempts_max) {
 		result = save_budget(attempts_max, attempts_max);
+	}
+	k_mutex_unlock(&budget_lock);
+	return result;
+}
+
+int kfsw_boot_budget_request_recovery(struct k_work_delayable *reboot_work, uint32_t delay_ms)
+{
+	int result;
+
+	if (reboot_work == NULL || delay_ms == 0U) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&budget_lock, K_FOREVER);
+	result = attempts_max == UINT8_MAX ? load_budget() : 0;
+	if (result == 0 && !recovery_pending) {
+		result = save_budget(0U, attempts_max);
+		if (result == 0) {
+			recovery_pending = true;
+		}
+	}
+	if (result == 0) {
+		result = k_work_schedule(reboot_work, K_MSEC(delay_ms));
+		if (result >= 0) {
+			result = 0;
+		}
 	}
 	k_mutex_unlock(&budget_lock);
 	return result;
@@ -188,6 +221,9 @@ static void stable_check(struct k_work *work)
 	if (window_was_healthy()) {
 		result = kfsw_boot_budget_mark_stable();
 	}
+	if (result == -EBUSY) {
+		return;
+	}
 	if (result != 0) {
 		if (result != -EAGAIN) {
 			kfsw_log_warning("Boot budget not refilled after a stable run: %d", result);
@@ -201,13 +237,34 @@ static void stable_check(struct k_work *work)
 }
 #endif
 
-static int schedule_stable_check(void)
-{
-#if CONFIG_KFSW_BOOT_BUDGET_STABLE_S > 0
-	(void)k_work_schedule(&stable_work, K_SECONDS(CONFIG_KFSW_BOOT_BUDGET_STABLE_S));
 #endif
-	return 0;
-}
 
-SYS_INIT(schedule_stable_check, APPLICATION, 90);
+int kfsw_boot_budget_runtime_start(void)
+{
+	int result = 0;
+
+	k_mutex_lock(&budget_lock, K_FOREVER);
+	if (runtime_started) {
+		k_mutex_unlock(&budget_lock);
+		return -EALREADY;
+	}
+#if CONFIG_KFSW_BOOT_BUDGET && CONFIG_KFSW_BOOT_BUDGET_STABLE_S > 0
+#if CONFIG_KFSW_HEALTH
+	struct kfsw_health_status status;
+
+	result = kfsw_health_get_status(&status);
+	if (result == 0) {
+		faults_seen = status.faults;
+	}
 #endif
+	if (result == 0) {
+		result = k_work_schedule(&stable_work, K_SECONDS(CONFIG_KFSW_BOOT_BUDGET_STABLE_S));
+	}
+#endif
+	if (result >= 0) {
+		runtime_started = true;
+		result = 0;
+	}
+	k_mutex_unlock(&budget_lock);
+	return result;
+}

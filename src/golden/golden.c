@@ -27,7 +27,7 @@ bool kfsw_golden_present(void)
 #endif
 }
 
-int kfsw_golden_enter(void)
+int kfsw_golden_enter(struct k_work_delayable *reboot_work, uint32_t delay_ms)
 {
-	return kfsw_boot_budget_set_left(0U);
+	return kfsw_boot_budget_request_recovery(reboot_work, delay_ms);
 }

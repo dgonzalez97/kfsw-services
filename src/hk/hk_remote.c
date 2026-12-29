@@ -41,6 +41,11 @@ static bool match_names(const struct kfsw_param_info *info, void *context)
 		if ((entry->node != search->node) || (entry->param_id != info->id)) {
 			continue;
 		}
+		/* The node may run another image since; the slot fits the old width. */
+		if (kfsw_hk_entry_width(info->type, info->array_size) !=
+		    search->report->widths[index]) {
+			continue;
+		}
 		if (search->count >= ARRAY_SIZE(search->indices)) {
 			return false;
 		}

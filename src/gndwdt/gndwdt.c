@@ -40,6 +40,9 @@ static uint32_t reschedule_failures;
 static bool enabled = IS_ENABLED(CONFIG_KFSW_GNDWDT_ENABLED_AT_START);
 static bool running;
 static bool resetting;
+static bool reset_queued;
+static bool reset_committed;
+static bool stopping;
 
 static void gndwdt_work_handler(struct k_work *work);
 static void gndwdt_reset_handler(struct k_work *work);
@@ -51,35 +54,51 @@ static void restart_countdown(void)
 	last_contact_ms = kfsw_time_monotonic_ms();
 }
 
-/* A reschedule that fails leaves the countdown unchecked, which is the one
- * thing this service exists to do, so it is counted and said out loud instead
- * of discarded. The lock is taken here as well: it is held at one of the three
- * call sites, and a Zephyr mutex may be locked again by the thread owning it.
- */
-static void reschedule(struct k_work_delayable *work, k_timeout_t delay)
+/* Caller holds gndwdt_lock. */
+static int reschedule(struct k_work_delayable *work, k_timeout_t delay)
 {
-	if (k_work_reschedule(work, delay) < 0) {
-		k_mutex_lock(&gndwdt_lock, K_FOREVER);
+	int result = k_work_reschedule(work, delay);
+
+	if (result < 0) {
 		if (reschedule_failures < UINT32_MAX) {
 			reschedule_failures++;
 		}
-		k_mutex_unlock(&gndwdt_lock);
-		kfsw_log_error("Ground watchdog could not reschedule its check");
+		return result;
+	}
+	return 0;
+}
+
+static void report_schedule_error(int result)
+{
+	if (result < 0) {
+		kfsw_log_error("Ground watchdog could not reschedule its check: %d", result);
 	}
 }
 
 int kfsw_gndwdt_start(void)
 {
+	int result;
+
 	k_mutex_lock(&gndwdt_lock, K_FOREVER);
+	if (stopping || reset_committed) {
+		k_mutex_unlock(&gndwdt_lock);
+		return -EBUSY;
+	}
 	if (running) {
 		k_mutex_unlock(&gndwdt_lock);
 		return -EALREADY;
 	}
 	running = true;
 	restart_countdown();
+	result = reschedule(&gndwdt_work, K_MSEC(CONFIG_KFSW_GNDWDT_CHECK_MS));
+	if (result != 0) {
+		running = false;
+	}
 	k_mutex_unlock(&gndwdt_lock);
-
-	reschedule(&gndwdt_work, K_MSEC(CONFIG_KFSW_GNDWDT_CHECK_MS));
+	if (result != 0) {
+		report_schedule_error(result);
+		return result;
+	}
 	kfsw_log_info("Ground watchdog started, timeout %u s, %s", timeout_s,
 		      enabled ? "armed" : "disarmed");
 	return 0;
@@ -87,20 +106,32 @@ int kfsw_gndwdt_start(void)
 
 int kfsw_gndwdt_stop(void)
 {
+	struct k_work_sync check_sync;
+	struct k_work_sync reset_sync;
+
+	if (k_current_get() == k_work_queue_thread_get(&k_sys_work_q)) {
+		return -EDEADLK;
+	}
 	k_mutex_lock(&gndwdt_lock, K_FOREVER);
+	if (stopping || reset_committed) {
+		k_mutex_unlock(&gndwdt_lock);
+		return -EBUSY;
+	}
 	if (!running) {
 		k_mutex_unlock(&gndwdt_lock);
 		return -EALREADY;
 	}
+	stopping = true;
 	running = false;
-	/* Taking the service out of service is the one thing that calls off a
-	 * reset already decided. A late feed does not.
-	 */
 	resetting = false;
 	k_mutex_unlock(&gndwdt_lock);
 
-	(void)k_work_cancel_delayable(&gndwdt_reset_work);
-	(void)k_work_cancel_delayable(&gndwdt_work);
+	(void)k_work_cancel_delayable_sync(&gndwdt_reset_work, &reset_sync);
+	(void)k_work_cancel_delayable_sync(&gndwdt_work, &check_sync);
+	k_mutex_lock(&gndwdt_lock, K_FOREVER);
+	reset_queued = false;
+	stopping = false;
+	k_mutex_unlock(&gndwdt_lock);
 	kfsw_log_info("Ground watchdog stopped");
 	return 0;
 }
@@ -181,32 +212,32 @@ int kfsw_gndwdt_remote(uint16_t node, bool feed, struct kfsw_command_result *res
 }
 #endif
 
-int kfsw_gndwdt_evaluate(void)
+static int evaluate_locked(uint32_t *expired_timeout)
 {
 	uint64_t elapsed_ms;
 	uint32_t allowed_s;
 
-	k_mutex_lock(&gndwdt_lock, K_FOREVER);
 	/* A decided reset is reported once, not again on every later check. */
 	if (!running || !enabled || resetting) {
-		k_mutex_unlock(&gndwdt_lock);
 		return 0;
 	}
 	allowed_s = timeout_s;
 	elapsed_ms = kfsw_time_monotonic_ms() - last_contact_ms;
 
 	if ((elapsed_ms / MSEC_PER_SEC) < allowed_s) {
-		k_mutex_unlock(&gndwdt_lock);
 		return 0;
 	}
 
 	if (expiries < UINT32_MAX) {
 		expiries++;
 	}
-	/* So a disarm and re-arm starts from now rather than from the expiry. */
-	restart_countdown();
-	k_mutex_unlock(&gndwdt_lock);
+	resetting = true;
+	*expired_timeout = allowed_s;
+	return -ETIMEDOUT;
+}
 
+static void report_expiry(uint32_t allowed_s)
+{
 	kfsw_log_write_evidence(KFSW_LOG_MODULE, 3U, KFSW_LOG_FAULT,
 				"Ground watchdog: no contact for %u s; resetting", allowed_s);
 #if CONFIG_KFSW_EVENT
@@ -218,7 +249,20 @@ int kfsw_gndwdt_evaluate(void)
 				KFSW_EVENT_CRITICAL, payload, sizeof(payload));
 	}
 #endif
-	return -ETIMEDOUT;
+}
+
+int kfsw_gndwdt_evaluate(void)
+{
+	uint32_t expired_timeout = 0U;
+	int result;
+
+	k_mutex_lock(&gndwdt_lock, K_FOREVER);
+	result = evaluate_locked(&expired_timeout);
+	k_mutex_unlock(&gndwdt_lock);
+	if (result == -ETIMEDOUT) {
+		report_expiry(expired_timeout);
+	}
+	return result;
 }
 
 int kfsw_gndwdt_get_status(struct kfsw_gndwdt_status *status)
@@ -270,28 +314,38 @@ static void gndwdt_reset_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
+	k_mutex_lock(&gndwdt_lock, K_FOREVER);
+	if (!running || !resetting || !reset_queued || reset_committed) {
+		k_mutex_unlock(&gndwdt_lock);
+		return;
+	}
+	reset_committed = true;
+	k_mutex_unlock(&gndwdt_lock);
 	sys_reboot(SYS_REBOOT_COLD);
 }
 
 static void gndwdt_work_handler(struct k_work *work)
 {
+	uint32_t expired_timeout = 0U;
+	int reset_result = 0;
+	int check_result = 0;
+
 	ARG_UNUSED(work);
-
-	if (kfsw_gndwdt_evaluate() == -ETIMEDOUT) {
-		k_mutex_lock(&gndwdt_lock, K_FOREVER);
-		if (!resetting) {
-			resetting = true;
-			k_mutex_unlock(&gndwdt_lock);
-			/* Delayed so the log line and the event record leave first. */
-			reschedule(&gndwdt_reset_work, K_MSEC(CONFIG_KFSW_GNDWDT_RESET_DELAY_MS));
-		} else {
-			k_mutex_unlock(&gndwdt_lock);
-		}
-	}
-
 	k_mutex_lock(&gndwdt_lock, K_FOREVER);
-	if (running) {
-		reschedule(&gndwdt_work, K_MSEC(CONFIG_KFSW_GNDWDT_CHECK_MS));
+	int result = evaluate_locked(&expired_timeout);
+
+	if (running && resetting && !reset_queued) {
+		reset_result =
+			reschedule(&gndwdt_reset_work, K_MSEC(CONFIG_KFSW_GNDWDT_RESET_DELAY_MS));
+		reset_queued = reset_result == 0;
+	}
+	if (running && !reset_committed) {
+		check_result = reschedule(&gndwdt_work, K_MSEC(CONFIG_KFSW_GNDWDT_CHECK_MS));
 	}
 	k_mutex_unlock(&gndwdt_lock);
+	if (result == -ETIMEDOUT) {
+		report_expiry(expired_timeout);
+	}
+	report_schedule_error(reset_result);
+	report_schedule_error(check_result);
 }

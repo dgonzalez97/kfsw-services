@@ -184,6 +184,29 @@ static int claim(bool exclusive)
 	return 0;
 }
 
+static int wait_for_claim(bool exclusive)
+{
+	uint64_t deadline =
+		kfsw_time_monotonic_ms() + (uint64_t)CONFIG_KFSW_FBO_WAIT_MAX_S * MSEC_PER_SEC;
+
+	for (;;) {
+		if (atomic_get(&stop_requested)) {
+			return -ECANCELED;
+		}
+		uint64_t now = kfsw_time_monotonic_ms();
+
+		if (now >= deadline || deadline - now < CONFIG_KFSW_COMMAND_ADMISSION_MS) {
+			return -ETIMEDOUT;
+		}
+		int result = claim(exclusive);
+
+		if (result != -EBUSY) {
+			return result;
+		}
+		(void)k_sem_take(&cancel, K_MSEC(1));
+	}
+}
+
 static int wait_until(uint32_t target, uint32_t tolerance)
 {
 	uint64_t deadline = kfsw_time_monotonic_ms() + (uint64_t)CONFIG_KFSW_FBO_WAIT_MAX_S * 1000U;
@@ -244,7 +267,7 @@ static int run_line(char *text, bool *skip_next, bool *stop_on_error)
 		    ((strcmp(tokens[1], "exclusive") != 0) && (strcmp(tokens[1], "shared") != 0))) {
 			return -EINVAL;
 		}
-		return claim(strcmp(tokens[1], "exclusive") == 0);
+		return wait_for_claim(strcmp(tokens[1], "exclusive") == 0);
 	}
 
 	if (strcmp(tokens[0], "wait-until") == 0) {
@@ -359,7 +382,13 @@ static int run_procedure(const char *name)
 	/* Shared: a command from elsewhere is served, not made to wait for the
 	 * rest of the procedure. A `concurrency exclusive` line changes that.
 	 */
-	(void)claim(false);
+	result = claim(false);
+	if (result != 0) {
+		kfsw_log_error("FBO: %s initial claim refused (%d)", name, result);
+		kfsw_fbo_note(KFSW_FBO_EVENT_LINE_FAILED, KFSW_EVENT_ERROR, 0U);
+		(void)fs_close(&file);
+		return result;
+	}
 	kfsw_log_info("FBO: %s started", name);
 	kfsw_fbo_note(KFSW_FBO_EVENT_STARTED, KFSW_EVENT_INFO, 0U);
 	while (!at_end) {

@@ -308,7 +308,7 @@ static void record_outcome(uint16_t event_id, uint16_t command_id,
  * exclusively and the invocation is refused instead.
  */
 static int check_claim(const struct kfsw_command_definition *definition,
-		       struct kfsw_command_result *result)
+		       struct kfsw_command_result *result, bool admitted)
 {
 	int outcome = 0;
 
@@ -322,7 +322,7 @@ static int check_claim(const struct kfsw_command_definition *definition,
 			(void)snprintf(result->detail, sizeof(result->detail),
 				       "%s refused while %s runs", definition->name, claim.name);
 			outcome = -EBUSY;
-		} else if (claim.intrusions < UINT32_MAX) {
+		} else if (admitted && (claim.intrusions < UINT32_MAX)) {
 			claim.intrusions++;
 		}
 	}
@@ -336,9 +336,13 @@ int kfsw_command_claim_acquire(enum kfsw_command_claim_mode mode, const char *ow
 	    (memchr(owner, '\0', KFSW_COMMAND_CLAIM_NAME_MAX) == NULL)) {
 		return -EINVAL;
 	}
+	if (k_mutex_lock(&command_lock, K_MSEC(CONFIG_KFSW_COMMAND_ADMISSION_MS)) != 0) {
+		return -EBUSY;
+	}
 	k_mutex_lock(&claim_lock, K_FOREVER);
 	if (claim.held && (claim.owner != k_current_get())) {
 		k_mutex_unlock(&claim_lock);
+		k_mutex_unlock(&command_lock);
 		return -EBUSY;
 	}
 	if (!claim.held) {
@@ -350,6 +354,7 @@ int kfsw_command_claim_acquire(enum kfsw_command_claim_mode mode, const char *ow
 	strcpy(claim.name, owner);
 	claim.held = true;
 	k_mutex_unlock(&claim_lock);
+	k_mutex_unlock(&command_lock);
 	return 0;
 }
 
@@ -412,7 +417,7 @@ static int dispatch(const struct kfsw_command_definition *definition,
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
 		return -EINVAL;
 	}
-	if (check_claim(definition, result) != 0) {
+	if (check_claim(definition, result, false) != 0) {
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
 		return -EBUSY;
 	}
@@ -424,6 +429,11 @@ static int dispatch(const struct kfsw_command_definition *definition,
 		(void)snprintf(result->detail, sizeof(result->detail), "%s refused while %s runs",
 			       definition->name,
 			       (running != NULL) ? running->name : "another command");
+		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
+		return -EBUSY;
+	}
+	if (check_claim(definition, result, true) != 0) {
+		k_mutex_unlock(&command_lock);
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
 		return -EBUSY;
 	}

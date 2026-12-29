@@ -2,6 +2,7 @@
 #define KFSW_SERVICES_GOLDEN_H
 
 #include <stdbool.h>
+#include <zephyr/kernel.h>
 
 /**
  * @defgroup kfsw_services_golden Recovery image
@@ -12,12 +13,11 @@
 /** Check image magic only; MCUboot validates bounds and signature before execution. */
 bool kfsw_golden_present(void);
 /**
- * Set the budget to zero; the caller reboots to enter Golden in place.
+ * Request recovery and schedule the caller's initialized reboot work atomically.
+ * See kfsw_boot_budget_request_recovery() for lifetime and failure contracts.
  * MCUboot finishes swaps/reverts first; an unconfirmed trial still runs.
- * Returns a negative store error on failure. Ground refill or activation exits
- * Golden; recovery never refills itself.
  */
-int kfsw_golden_enter(void);
+int kfsw_golden_enter(struct k_work_delayable *reboot_work, uint32_t delay_ms);
 
 /**
  * Stable wire ID of golden_enter (formerly golden_install, same number), which

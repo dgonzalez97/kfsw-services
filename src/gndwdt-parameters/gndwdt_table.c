@@ -106,6 +106,7 @@ static const struct kfsw_param_definition gndwdt_param_definitions[] = {
 	{
 		.offset = 0x00U,
 		.type = KFSW_PARAM_U8,
+		.flags = KFSW_PARAM_FLAG_ACTIVATION,
 		.name = "gndwdt_enabled",
 		.description = "Whether the countdown is armed",
 		.value = &gndwdt_enabled,
@@ -118,6 +119,7 @@ static const struct kfsw_param_definition gndwdt_param_definitions[] = {
 		.offset = 0x04U,
 		.type = KFSW_PARAM_U32,
 		.unit = "s",
+		.flags = KFSW_PARAM_FLAG_ACTIVATION,
 		.name = "ground_wtd_timeout",
 		.description = "Timeout in seconds, 7200 to 432000",
 		.value = &ground_wtd_timeout,
