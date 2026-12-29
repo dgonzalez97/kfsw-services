@@ -59,8 +59,8 @@
 #define KFSW_PARAM_LIST_CHANGED 2U
 #define KFSW_PARAM_REMOTE_BATCH_MAX 16U
 #define KFSW_PARAM_READ_MAX_ATTEMPTS 3U
-/* Shortest wait worth splitting for: one exchange takes 220 ms at 4800 baud. */
-#define KFSW_PARAM_READ_WAIT_MIN_MS 250U
+/* Shortest wait: one exchange at 4800 baud. Three fit in a one-second budget. */
+#define KFSW_PARAM_READ_WAIT_MIN_MS 220U
 #define KFSW_PARAM_REPLY_MAX_PACKETS 64U
 #define KFSW_PARAM_HWID_ANY 1234U
 #define KFSW_PARAM_LIST_SOCKET_OPTIONS CSP_SO_CRC32REQ
