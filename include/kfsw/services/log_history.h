@@ -45,6 +45,8 @@ struct kfsw_log_encoded {
 	bool package;
 	uint16_t size;
 	uint8_t evidence;
+	/** Over the fields above and the used data; checked after a reset. */
+	uint32_t crc;
 	uint8_t data[KFSW_LOG_ENCODED_SIZE] __aligned(8);
 };
 

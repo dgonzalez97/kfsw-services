@@ -34,6 +34,23 @@ static uint32_t header_crc(const struct kfsw_log_retained_header *value)
 	return crc32_ieee((const uint8_t *)value, offsetof(struct kfsw_log_retained_header, crc));
 }
 
+static uint32_t record_crc(const struct kfsw_log_encoded *record)
+{
+	return crc32_ieee_update(
+		crc32_ieee((const uint8_t *)record, offsetof(struct kfsw_log_encoded, crc)),
+		record->data, record->size);
+}
+
+/*
+ * A package holds addresses, so a damaged one must never be formatted. A
+ * sequence the header does not cover is a record the reset interrupted.
+ */
+static bool record_intact(const struct kfsw_log_encoded *record)
+{
+	return (record->sequence < header.next_sequence) &&
+	       (record->size <= sizeof(record->data)) && (record->crc == record_crc(record));
+}
+
 /*
  * Changes with the revisions and with where the image keeps its read-only
  * data, which is where package format strings point.
@@ -55,7 +72,7 @@ static void publish_header(void)
 
 /*
  * Decide once per boot whether the retained ring belongs to this image. A
- * mismatch starts clean; individual records are checked as they are read.
+ * mismatch starts clean, and a record that did not survive is dropped.
  * Caller holds the lock.
  */
 static void restore_once(void)
@@ -84,6 +101,12 @@ static void restore_once(void)
 		};
 		memset(records, 0, sizeof(records));
 		publish_header();
+		return;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(records); i++) {
+		if ((records[i].sequence != 0U) && !record_intact(&records[i])) {
+			memset(&records[i], 0, sizeof(records[i]));
+		}
 	}
 }
 
@@ -115,15 +138,10 @@ void kfsw_log_history_append(uint8_t module, uint8_t severity, const char *forma
 		}
 	}
 	record = &records[slot];
-	if (record->sequence != 0U) {
-		uint32_t *loss = evidence == KFSW_LOG_ORDINARY ? &header.overwritten
-							       : &header.protected_overwritten;
-		if (*loss != UINT32_MAX) {
-			(*loss)++;
-		}
-	}
+	const bool replaces = record->sequence != 0U;
+
 	*record = (struct kfsw_log_encoded){
-		.sequence = header.next_sequence++,
+		.sequence = header.next_sequence,
 		.uptime_ms = kfsw_time_monotonic_ms(),
 		.module = module,
 		.severity = severity,
@@ -151,6 +169,17 @@ void kfsw_log_history_append(uint8_t module, uint8_t severity, const char *forma
 		}
 		memcpy(record->data, text, length);
 		record->size = (uint16_t)length;
+	}
+	record->crc = record_crc(record);
+
+	/* The header last, so a reset during a write costs that record, not the ring. */
+	header.next_sequence++;
+	if (replaces) {
+		uint32_t *loss = evidence == KFSW_LOG_ORDINARY ? &header.overwritten
+							       : &header.protected_overwritten;
+		if (*loss != UINT32_MAX) {
+			(*loss)++;
+		}
 	}
 	publish_header();
 	k_spin_unlock(&history_lock, key);
@@ -294,6 +323,16 @@ int kfsw_log_history_get(uint64_t sequence, struct kfsw_log_record *record)
 uint32_t kfsw_log_history_image(void)
 {
 	return image_identity();
+}
+
+struct kfsw_log_encoded *kfsw_log_history_slot(uint64_t sequence)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(records); i++) {
+		if (records[i].sequence == sequence) {
+			return &records[i];
+		}
+	}
+	return NULL;
 }
 
 uint32_t kfsw_log_history_header_crc(const struct kfsw_log_retained_header *retained)

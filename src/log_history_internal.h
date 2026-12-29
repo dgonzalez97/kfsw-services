@@ -6,7 +6,7 @@
 #include <kfsw/services/log_history.h>
 
 #define KFSW_LOG_RETAINED_MAGIC 0x4B464C48UL /* "KFLH" */
-#define KFSW_LOG_RETAINED_VERSION 3U
+#define KFSW_LOG_RETAINED_VERSION 4U
 
 /*
  * Where the reader picks up. Kept beside the records so a reset that preserves
@@ -40,6 +40,9 @@ uint32_t kfsw_log_history_image(void);
 #if CONFIG_ZTEST
 /** Install a retained image and re-run the once-per-boot decision on it. */
 void kfsw_log_history_install_retained(const struct kfsw_log_retained_header *retained);
+
+/** A record in place, so a test can damage what a reset left. */
+struct kfsw_log_encoded *kfsw_log_history_slot(uint64_t sequence);
 
 /** CRC a header the way the service does, so a test can build a valid one. */
 uint32_t kfsw_log_history_header_crc(const struct kfsw_log_retained_header *retained);
