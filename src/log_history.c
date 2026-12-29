@@ -185,10 +185,10 @@ void kfsw_log_history_append(uint8_t module, uint8_t severity, const char *forma
 	k_spin_unlock(&history_lock, key);
 }
 
-int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *window)
+static int select_window(uint16_t count, uint64_t ceiling, bool reserve,
+			 struct kfsw_log_history_window *window)
 {
 	k_spinlock_key_t key;
-	uint64_t ceiling = UINT64_MAX;
 
 	if ((window == NULL) || (count == 0U) || (count > KFSW_LOG_HISTORY_MAX_READ)) {
 		return -EINVAL;
@@ -201,8 +201,7 @@ int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *wind
 		.overwritten = header.overwritten,
 		.protected_overwritten = header.protected_overwritten,
 	};
-	/* At the operator's full read limit, reserve read space for evidence too. */
-	if (count == KFSW_LOG_HISTORY_MAX_READ) {
+	if (reserve) {
 		for (size_t i = CONFIG_KFSW_LOG_HISTORY_DEPTH; i < ARRAY_SIZE(records); i++) {
 			if (records[i].sequence != 0U && window->count < count) {
 				window->sequences[window->count++] = records[i].sequence;
@@ -212,8 +211,7 @@ int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *wind
 	while (window->count < count) {
 		uint64_t newest = 0;
 		for (size_t i = 0; i < ARRAY_SIZE(records); i++) {
-			if (count == KFSW_LOG_HISTORY_MAX_READ &&
-			    i >= CONFIG_KFSW_LOG_HISTORY_DEPTH) {
+			if (reserve && i >= CONFIG_KFSW_LOG_HISTORY_DEPTH) {
 				continue;
 			}
 			if (records[i].sequence > newest && records[i].sequence < ceiling) {
@@ -240,6 +238,18 @@ int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *wind
 	}
 	k_spin_unlock(&history_lock, key);
 	return 0;
+}
+
+int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *window)
+{
+	/* At the operator's full read limit, reserve read space for evidence too. */
+	return select_window(count, UINT64_MAX, count == KFSW_LOG_HISTORY_MAX_READ, window);
+}
+
+int kfsw_log_history_window_before(uint16_t count, uint64_t before,
+				   struct kfsw_log_history_window *window)
+{
+	return select_window(count, before, false, window);
 }
 
 int kfsw_log_history_get_encoded(uint64_t sequence, struct kfsw_log_encoded *record)

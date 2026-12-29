@@ -68,6 +68,13 @@ struct kfsw_log_history_window {
 int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *window);
 
 /**
+ * Snapshot the newest records older than @p before, protected ones among them,
+ * to page back through a ring that holds more than one read.
+ */
+int kfsw_log_history_window_before(uint16_t count, uint64_t before,
+				   struct kfsw_log_history_window *window);
+
+/**
  * Read one sequence as text. -ENOENT means it was overwritten or never
  * recorded.
  */
