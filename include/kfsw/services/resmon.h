@@ -41,7 +41,7 @@ extern "C" {
 struct kfsw_resmon_status {
 	/** Sweeps completed since start; saturates. */
 	uint32_t sweeps;
-	/** Times a sweep first found a thread at the alert percentage. */
+	/** Times a sweep found another thread at the alert percentage. */
 	uint32_t alerts;
 	/** Highest stack use seen on any thread since start, as a percentage. */
 	uint32_t worst_used_percent;

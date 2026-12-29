@@ -149,16 +149,29 @@ void kfsw_event_emit(enum kfsw_event_source source, uint16_t id, enum kfsw_event
 void kfsw_event_visit(kfsw_event_visitor_t visitor, void *context)
 {
 	struct kfsw_event_record copy;
+	uint32_t next = 0U;
+	size_t index = 0U;
+
 	if (visitor == NULL) {
 		return;
 	}
-	for (size_t index = 0; index < ARRAY_SIZE(ring); index++) {
+	for (size_t visited = 0U; visited < ARRAY_SIZE(ring); visited++) {
 		k_spinlock_key_t key = k_spin_lock(&ring_lock);
+
+		/* A new event drops an old one, which moves the rest down. Step back
+		 * to the first record not visited yet.
+		 */
+		index = MIN(index, (size_t)held_count);
+		while ((visited > 0U) && (index > 0U) &&
+		       ((int32_t)(ring[index - 1U].sequence - next) >= 0)) {
+			index--;
+		}
 		if (index >= held_count) {
 			k_spin_unlock(&ring_lock, key);
 			return;
 		}
-		copy = ring[index];
+		copy = ring[index++];
+		next = copy.sequence + 1U;
 		k_spin_unlock(&ring_lock, key);
 		if (!visitor(&copy, context)) {
 			return;
