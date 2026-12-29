@@ -19,12 +19,13 @@
 static atomic_t refusals;
 static const char *const policies[] = {
 	CONFIG_KFSW_AUTHORITY_IRREVERSIBLE,
-	CONFIG_KFSW_AUTHORITY_REBOOT,
+	"", /* Reboot is decided by the PIN alone. */
 	CONFIG_KFSW_AUTHORITY_ACTIVATION,
 	CONFIG_KFSW_AUTHORITY_TABLE,
 };
 BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_IRREVERSIBLE) <= POLICY_SIZE);
-BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_REBOOT) <= POLICY_SIZE);
+/* CMake refuses a PIN that is not four digits, or is 0000. */
+BUILD_ASSERT(sizeof(CONFIG_KFSW_NODE_PIN) == KFSW_AUTHORITY_PIN_SIZE + 1U);
 BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_ACTIVATION) <= POLICY_SIZE);
 BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_TABLE) <= POLICY_SIZE);
 
@@ -107,12 +108,9 @@ static bool allowed(enum kfsw_authority_class action, const struct kfsw_command_
 	return match;
 }
 
-int kfsw_authority_check(enum kfsw_authority_class action, uint16_t command_id,
-			 const struct kfsw_command_source *source)
+static int refuse(enum kfsw_authority_class action, uint16_t command_id,
+		  const struct kfsw_command_source *source)
 {
-	if (allowed(action, source)) {
-		return 0;
-	}
 	(void)atomic_inc(&refusals);
 	kfsw_log_warning(
 		"Authority refused class %u command %u node %u ingress %s", (unsigned int)action,
@@ -134,6 +132,38 @@ int kfsw_authority_check(enum kfsw_authority_class action, uint16_t command_id,
 			KFSW_EVENT_WARNING, payload, sizeof(payload));
 #endif
 	return -EACCES;
+}
+
+int kfsw_authority_check(enum kfsw_authority_class action, uint16_t command_id,
+			 const struct kfsw_command_source *source)
+{
+	return allowed(action, source) ? 0 : refuse(action, command_id, source);
+}
+
+static bool pin_matches(const char *pin, size_t pin_size)
+{
+	static const char expected[] = CONFIG_KFSW_NODE_PIN;
+	uint8_t difference = 0U;
+
+	if (pin == NULL || pin_size != KFSW_AUTHORITY_PIN_SIZE) {
+		return false;
+	}
+	/* Compare every digit so the time taken doesn't depend on the match. */
+	for (size_t index = 0U; index < KFSW_AUTHORITY_PIN_SIZE; index++) {
+		difference |= (uint8_t)(pin[index] ^ expected[index]);
+	}
+	return difference == 0U;
+}
+
+int kfsw_authority_check_pin(enum kfsw_authority_class action, uint16_t command_id,
+			     const struct kfsw_command_source *source, const char *pin,
+			     size_t pin_size)
+{
+	/* Exactly one origin: another node, or the debug shell of this one. */
+	if (source != NULL && source->via_csp != source->shell && pin_matches(pin, pin_size)) {
+		return 0;
+	}
+	return refuse(action, command_id, source);
 }
 
 uint32_t kfsw_authority_refusals(void)

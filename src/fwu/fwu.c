@@ -706,8 +706,8 @@ static void golden_report(uint8_t state, int result)
 }
 
 int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
-			    const struct kfsw_command_source *source,
-			    struct kfsw_fwu_status *status)
+			    const struct kfsw_command_source *source, const char *pin,
+			    size_t pin_size, struct kfsw_fwu_status *status)
 {
 	const struct flash_area *stage = NULL;
 	int result;
@@ -715,8 +715,8 @@ int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
 		return -EINVAL;
 	}
 	k_mutex_lock(&fwu_lock, K_FOREVER);
-	/* Recheck authority even on an idempotent success reply. */
-	result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, source);
+	/* Recheck the PIN even on an idempotent success reply. */
+	result = kfsw_authority_check_pin(KFSW_AUTHORITY_ACTIVATION, 0U, source, pin, pin_size);
 	if (result == 0) {
 		result = fwu_check_handle(handle);
 	}

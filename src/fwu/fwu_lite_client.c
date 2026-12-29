@@ -237,7 +237,7 @@ static csp_conn_t *connect_node(uint16_t node)
 }
 
 static int control(uint16_t node, uint8_t opcode, const struct kfsw_fwu_handle *handle,
-		   struct kfsw_fwu_status *status)
+		   const char *pin, struct kfsw_fwu_status *status)
 {
 	struct kfsw_fwu_lite_message request;
 	csp_conn_t *connection;
@@ -247,9 +247,16 @@ static int control(uint16_t node, uint8_t opcode, const struct kfsw_fwu_handle *
 	    (handle == NULL && opcode != KFSW_FWU_LITE_OP_STATUS)) {
 		return -EINVAL;
 	}
+	if (pin != NULL && strlen(pin) != KFSW_AUTHORITY_PIN_SIZE) {
+		return -EINVAL;
+	}
 	result = next_request(&request, opcode, handle);
 	if (result != 0) {
 		return result;
+	}
+	if (pin != NULL) {
+		request.data = (const uint8_t *)pin;
+		request.data_size = KFSW_AUTHORITY_PIN_SIZE;
 	}
 	connection = connect_node(node);
 	if (connection == NULL) {
@@ -263,40 +270,40 @@ static int control(uint16_t node, uint8_t opcode, const struct kfsw_fwu_handle *
 int kfsw_fwu_lite_remote_status(uint16_t node, const struct kfsw_fwu_handle *handle,
 				struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_STATUS, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_STATUS, handle, NULL, status);
 }
 
 int kfsw_fwu_lite_remote_verify(uint16_t node, const struct kfsw_fwu_handle *handle,
 				struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_VERIFY, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_VERIFY, handle, NULL, status);
 }
 
 int kfsw_fwu_lite_remote_activate(uint16_t node, const struct kfsw_fwu_handle *handle,
-				  struct kfsw_fwu_status *status)
+				  const char *pin, struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_START_FLASHING, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_START_FLASHING, handle, pin, status);
 }
 
 int kfsw_fwu_lite_remote_golden(uint16_t node, const struct kfsw_fwu_handle *handle,
-				struct kfsw_fwu_status *status)
+				const char *pin, struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_GOLDEN, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_GOLDEN, handle, pin, status);
 }
 
 int kfsw_fwu_lite_remote_abort(uint16_t node, const struct kfsw_fwu_handle *handle,
 			       struct kfsw_fwu_status *status)
 {
-	return control(node, KFSW_FWU_LITE_OP_ABORT, handle, status);
+	return control(node, KFSW_FWU_LITE_OP_ABORT, handle, NULL, status);
 }
 
-int kfsw_fwu_lite_start_flashing(uint16_t node)
+int kfsw_fwu_lite_start_flashing(uint16_t node, const char *pin)
 {
 	struct kfsw_fwu_status status = {0};
 	int result = kfsw_fwu_lite_remote_status(node, NULL, &status);
 	struct kfsw_fwu_handle handle = status.handle;
 
-	return result == 0 ? kfsw_fwu_lite_remote_activate(node, &handle, &status) : result;
+	return result == 0 ? kfsw_fwu_lite_remote_activate(node, &handle, pin, &status) : result;
 }
 /*
  * The image can be a node file or, on a host process, a host file. Paths under

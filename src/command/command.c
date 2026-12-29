@@ -92,6 +92,12 @@ static int validate_definition(const struct kfsw_command_definition *definition)
 	if ((definition->arg_count != 0U) && (definition->arg_types == NULL)) {
 		return -EINVAL;
 	}
+	/* A PIN is only ever the first argument of an irreversible command. */
+	if ((definition->flags & KFSW_COMMAND_FLAG_PIN) != 0U &&
+	    ((definition->flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) == 0U ||
+	     definition->arg_count == 0U || definition->arg_types[0] != KFSW_COMMAND_TYPE_TEXT)) {
+		return -EINVAL;
+	}
 	/* Bounded check without strnlen, which the minimal libc does not provide. */
 	if (memchr(definition->name, '\0', KFSW_COMMAND_MAX_TEXT_SIZE) == NULL) {
 		return -ENAMETOOLONG;
@@ -406,6 +412,7 @@ static int dispatch(const struct kfsw_command_definition *definition,
 		return -ENOENT;
 	}
 	if ((definition->flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) != 0U &&
+	    (definition->flags & KFSW_COMMAND_FLAG_PIN) == 0U &&
 	    kfsw_authority_check(definition->authority, definition->id, source) != 0) {
 		result->status = KFSW_COMMAND_DENIED;
 		strcpy(result->detail, "ingress authority refused");
@@ -416,6 +423,14 @@ static int dispatch(const struct kfsw_command_definition *definition,
 	if (result->status != KFSW_COMMAND_OK) {
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
 		return -EINVAL;
+	}
+	if ((definition->flags & KFSW_COMMAND_FLAG_PIN) != 0U &&
+	    kfsw_authority_check_pin(definition->authority, definition->id, source,
+				     args[0].value.text, strlen(args[0].value.text)) != 0) {
+		result->status = KFSW_COMMAND_DENIED;
+		strcpy(result->detail, "wrong pin");
+		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
+		return -EACCES;
 	}
 	if (check_claim(definition, result, false) != 0) {
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);

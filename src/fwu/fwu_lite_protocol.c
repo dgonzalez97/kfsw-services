@@ -40,6 +40,12 @@ static int message_shape(const struct kfsw_fwu_lite_message *m)
 			       ? 0
 			       : -EBADMSG;
 	}
+	/* An older sender quotes no PIN. That is well formed, so it gets a refusal. */
+	if ((m->opcode == KFSW_FWU_LITE_OP_START_FLASHING ||
+	     m->opcode == KFSW_FWU_LITE_OP_GOLDEN) &&
+	    m->data_size == KFSW_AUTHORITY_PIN_SIZE) {
+		return (m->offset == 0U && m->crc32 == 0U) ? 0 : -EBADMSG;
+	}
 	return (m->offset == 0U && m->crc32 == 0U && m->data_size == 0U) ? 0 : -EBADMSG;
 }
 
@@ -254,7 +260,8 @@ int kfsw_fwu_lite_handle_source(const struct kfsw_command_source *source,
 		result = kfsw_fwu_session_verify(&handle, &snapshot);
 		break;
 	case KFSW_FWU_LITE_OP_START_FLASHING:
-		result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, source);
+		result = kfsw_authority_check_pin(KFSW_AUTHORITY_ACTIVATION, 0U, source,
+						  (const char *)request->data, request->data_size);
 		if (result == 0) {
 			result = kfsw_fwu_session_activate(&handle, &snapshot);
 			if (result == -ESTALE || result == -ENOENT) {
@@ -269,7 +276,8 @@ int kfsw_fwu_lite_handle_source(const struct kfsw_command_source *source,
 		 * definite (STALE / NOT_FOUND), not outcome-unknown: the client may retry
 		 * with a fresh handle. A lost reply during the erase window remains the
 		 * unknown case on the client side. */
-		result = kfsw_fwu_session_golden(&handle, source, &snapshot);
+		result = kfsw_fwu_session_golden(&handle, source, (const char *)request->data,
+						 request->data_size, &snapshot);
 		break;
 #endif
 	case KFSW_FWU_LITE_OP_ABORT:
