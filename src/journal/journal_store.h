@@ -28,5 +28,7 @@ int kfsw_journal_store_open(struct kfsw_journal_store *store);
 int kfsw_journal_store_append(struct kfsw_journal_store *store, struct kfsw_journal_record *record);
 int kfsw_journal_store_get(struct kfsw_journal_store *store, uint16_t age,
 			   struct kfsw_journal_record *record);
+int kfsw_journal_store_get_after(struct kfsw_journal_store *store, uint64_t sequence,
+				 struct kfsw_journal_record *record);
 
 #endif

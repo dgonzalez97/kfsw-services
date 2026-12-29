@@ -48,6 +48,13 @@ int kfsw_journal_flush(void);
 /** Read a committed record by age, newest first. No records are consumed. */
 int kfsw_journal_get(uint16_t age, struct kfsw_journal_record *record);
 
+/**
+ * Read the oldest committed record newer than @p sequence. Unlike an age, a
+ * sequence does not move when a record is added, so this is how to read several.
+ * Returns -ENOENT when there is none.
+ */
+int kfsw_journal_get_after(uint64_t sequence, struct kfsw_journal_record *record);
+
 /** Copy the current status. Returns 0, or -EINVAL when @p stats is NULL. */
 int kfsw_journal_get_stats(struct kfsw_journal_stats *stats);
 

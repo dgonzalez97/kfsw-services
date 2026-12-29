@@ -312,32 +312,12 @@ int kfsw_journal_store_append(struct kfsw_journal_store *store, struct kfsw_jour
 	return 0;
 }
 
-int kfsw_journal_store_get(struct kfsw_journal_store *store, uint16_t age,
-			   struct kfsw_journal_record *record)
+static int read_slot(size_t slot, uint64_t sequence, struct kfsw_journal_record *record)
 {
-	uint64_t ceiling = UINT64_MAX;
-	uint64_t sequence = 0;
 	uint8_t bytes[KFSW_JOURNAL_RECORD_SIZE];
 	struct fs_file_t file;
-	size_t slot = 0;
 	int result;
 
-	if (!store->ready) {
-		return -ENODEV;
-	}
-	if (age >= store->held) {
-		return -ENOENT;
-	}
-	for (unsigned int rank = 0; rank <= age; rank++) {
-		sequence = 0;
-		for (size_t i = 0; i < ARRAY_SIZE(store->sequences); i++) {
-			if ((store->sequences[i] > sequence) && (store->sequences[i] < ceiling)) {
-				sequence = store->sequences[i];
-				slot = i;
-			}
-		}
-		ceiling = sequence;
-	}
 	fs_file_t_init(&file);
 	result = fs_open(&file, KFSW_JOURNAL_PATH, FS_O_READ);
 	if (result != 0) {
@@ -354,4 +334,48 @@ int kfsw_journal_store_get(struct kfsw_journal_store *store, uint16_t age,
 		}
 	}
 	return close_file(&file, result);
+}
+
+int kfsw_journal_store_get(struct kfsw_journal_store *store, uint16_t age,
+			   struct kfsw_journal_record *record)
+{
+	uint64_t ceiling = UINT64_MAX;
+	size_t slot = 0;
+
+	if (!store->ready) {
+		return -ENODEV;
+	}
+	if (age >= store->held) {
+		return -ENOENT;
+	}
+	for (unsigned int rank = 0; rank <= age; rank++) {
+		uint64_t sequence = 0;
+
+		for (size_t i = 0; i < ARRAY_SIZE(store->sequences); i++) {
+			if ((store->sequences[i] > sequence) && (store->sequences[i] < ceiling)) {
+				sequence = store->sequences[i];
+				slot = i;
+			}
+		}
+		ceiling = sequence;
+	}
+	return read_slot(slot, ceiling, record);
+}
+
+int kfsw_journal_store_get_after(struct kfsw_journal_store *store, uint64_t sequence,
+				 struct kfsw_journal_record *record)
+{
+	uint64_t next = UINT64_MAX;
+	size_t slot = 0;
+
+	if (!store->ready) {
+		return -ENODEV;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(store->sequences); i++) {
+		if ((store->sequences[i] > sequence) && (store->sequences[i] < next)) {
+			next = store->sequences[i];
+			slot = i;
+		}
+	}
+	return (next == UINT64_MAX) ? -ENOENT : read_slot(slot, next, record);
 }

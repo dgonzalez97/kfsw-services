@@ -239,6 +239,19 @@ int kfsw_journal_get(uint16_t age, struct kfsw_journal_record *record)
 	return result;
 }
 
+int kfsw_journal_get_after(uint64_t sequence, struct kfsw_journal_record *record)
+{
+	int result;
+
+	if (record == NULL) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&journal_lock, K_FOREVER);
+	result = kfsw_journal_store_get_after(&store, sequence, record);
+	k_mutex_unlock(&journal_lock);
+	return result;
+}
+
 int kfsw_journal_get_stats(struct kfsw_journal_stats *stats)
 {
 	if (stats == NULL) {
