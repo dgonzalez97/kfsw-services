@@ -725,34 +725,64 @@ static size_t pending_groups(void)
 	return groups;
 }
 
+/* The node answered, but one of the names asked for cannot be read. */
+static bool is_about_a_name(int result)
+{
+	return (result == -ENOENT) || (result == -EBADMSG) || (result == -ENOTSUP);
+}
+
+/* A misspelt name fails the whole call. The names are then asked for in halves
+ * until it stands alone, so that only the rule with that name goes unread.
+ */
 static void read_group(uint16_t node, size_t count, int64_t deadline)
 {
-	int result = kfsw_param_remote_get_many_until(node, names, count, values, deadline);
+	size_t at = 0U;
+	size_t span = count;
+	/* The names from at up to here are known to include an unreadable one. */
+	size_t suspect_end = 0U;
+	bool failed = false;
+
+	while (at < count) {
+		int result =
+			kfsw_param_remote_get_many_until(node, &names[at], span, values, deadline);
+
+		if (is_about_a_name(result) && (span > 1U)) {
+			suspect_end = at + span;
+			span /= 2U;
+			continue;
+		}
+		if (result != 0) {
+			failed = true;
+			suspect_end = 0U;
+			kfsw_log_warning("Limits: cannot read node %u, %u rules from %s (%d)", node,
+					 (unsigned int)span, names[at], result);
+			k_mutex_lock(&state_lock, K_FOREVER);
+			for (size_t i = 0U; i < span; i++) {
+				saturating_increment(&state.failures);
+				saturating_increment(&state.remote_failures);
+			}
+			k_mutex_unlock(&state_lock);
+		}
+		for (size_t i = 0U; i < span; i++) {
+			struct kfsw_limits_rule *rule = &rules[members[at + i]];
+
+			if (result != 0) {
+				rule->streak = 0U;
+			} else {
+				apply_remote_reading(rule, &values[i]);
+			}
+		}
+		at += span;
+		span = (at < suspect_end) ? MAX((suspect_end - at) / 2U, 1U) : count - at;
+	}
 
 	k_mutex_lock(&state_lock, K_FOREVER);
-	if (result != 0) {
+	if (failed) {
 		state.failed_by = node;
-		for (size_t i = 0U; i < count; i++) {
-			saturating_increment(&state.failures);
-			saturating_increment(&state.remote_failures);
-		}
 	} else if (state.failed_by == node) {
 		state.failed_by = 0U;
 	}
 	k_mutex_unlock(&state_lock);
-	if (result != 0) {
-		kfsw_log_warning("Limits: cannot read node %u, %u rules (%d)", node,
-				 (unsigned int)count, result);
-	}
-	for (size_t i = 0U; i < count; i++) {
-		struct kfsw_limits_rule *rule = &rules[members[i]];
-
-		if (result != 0) {
-			rule->streak = 0U;
-		} else {
-			apply_remote_reading(rule, &values[i]);
-		}
-	}
 }
 
 /* rules_lock protects the scratch buffers and resume position across blocking reads. */

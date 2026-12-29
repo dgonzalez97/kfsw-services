@@ -109,7 +109,7 @@ void kfsw_journal_submit(const struct kfsw_event_record *event)
 	}
 	if ((event->payload_size > KFSW_EVENT_MAX_PAYLOAD_SIZE) ||
 	    (event->severity > KFSW_EVENT_CRITICAL) || (event->source < KFSW_EVENT_SOURCE_BOOT) ||
-	    (event->source > KFSW_EVENT_SOURCE_LIMITS)) {
+	    (event->source > KFSW_EVENT_SOURCE_LAST)) {
 		increment(&dropped);
 		increment(&invalid);
 		return;
@@ -235,6 +235,19 @@ int kfsw_journal_get(uint16_t age, struct kfsw_journal_record *record)
 	}
 	k_mutex_lock(&journal_lock, K_FOREVER);
 	result = kfsw_journal_store_get(&store, age, record);
+	k_mutex_unlock(&journal_lock);
+	return result;
+}
+
+int kfsw_journal_get_after(uint64_t sequence, struct kfsw_journal_record *record)
+{
+	int result;
+
+	if (record == NULL) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&journal_lock, K_FOREVER);
+	result = kfsw_journal_store_get_after(&store, sequence, record);
 	k_mutex_unlock(&journal_lock);
 	return result;
 }

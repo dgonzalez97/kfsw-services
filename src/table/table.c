@@ -12,6 +12,7 @@
 #include <zephyr/sys/util.h>
 
 #include <kfsw/platform/storage.h>
+#include <kfsw/services/ftp.h>
 #if CONFIG_KFSW_EVENT
 #include <kfsw/services/event.h>
 #endif
@@ -476,11 +477,30 @@ out:
 	return 0;
 }
 
+/* A file with several values may not carry one that has an apply callback. */
+static bool needs_own_file(const struct kfsw_param_entry *entry)
+{
+	size_t writable = 0U;
+
+	if (entry->definition->apply == NULL) {
+		return false;
+	}
+	for (size_t index = 0U; index < kfsw_param_entry_count(); index++) {
+		const struct kfsw_param_entry *other = kfsw_param_entry_at(index);
+
+		if ((other->info.table == entry->info.table) && !other->info.read_only) {
+			writable++;
+		}
+	}
+	return writable > 1U;
+}
+
 int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 {
 	char temporary_path[KFSW_TABLE_PATH_SIZE + sizeof(KFSW_TABLE_TEMPORARY_SUFFIX)];
 	size_t offset = KFSW_TABLE_HEADER_SIZE;
 	uint16_t written_entries = 0U;
+	uint16_t skipped = 0U;
 	int result = 0;
 
 	if ((path == NULL) || (path[0] == '\0') || (strlen(path) >= (size_t)KFSW_TABLE_PATH_SIZE)) {
@@ -512,6 +532,10 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 			 * making the whole table undumpable. */
 			continue;
 		}
+		if (needs_own_file(entry)) {
+			skipped++;
+			continue;
+		}
 		if (written_entries == KFSW_TABLE_MAX_ENTRIES) {
 			result = -E2BIG;
 			break;
@@ -532,7 +556,7 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 	kfsw_param_table_unlock();
 
 	if ((result == 0) && (written_entries == 0U)) {
-		result = -ENOENT;
+		result = (skipped != 0U) ? -ENOTSUP : -ENOENT;
 	}
 	if (result != 0) {
 		k_mutex_unlock(&table_lock);
@@ -549,7 +573,10 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 	sys_put_be32(0U, &image[KFSW_TABLE_CRC_OFFSET]);
 	sys_put_be32(crc32_ieee(image, offset), &image[KFSW_TABLE_CRC_OFFSET]);
 
-	result = fs_mkdir(KFSW_TABLE_DIRECTORY);
+	result = fs_mkdir(KFSW_FTP_STORAGE_ROOT);
+	if ((result == 0) || (result == -EEXIST)) {
+		result = fs_mkdir(KFSW_TABLE_DIRECTORY);
+	}
 	if ((result != 0) && (result != -EEXIST)) {
 		k_mutex_unlock(&table_lock);
 		return result;
@@ -560,6 +587,10 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 	result = kfsw_snapshot_write(path, temporary_path, image, offset);
 	k_mutex_unlock(&table_lock);
 
+	if ((result == 0) && (skipped != 0U)) {
+		kfsw_log_info("Table %u: %u values left out, each needs a file of its own", table,
+			      skipped);
+	}
 	if ((result == 0) && (entries != NULL)) {
 		*entries = written_entries;
 	}

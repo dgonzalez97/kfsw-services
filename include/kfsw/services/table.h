@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kfsw/services/event_ids.h>
+#include <kfsw/services/ftp.h>
 
 #include <kfsw/services/parameter.h>
 
@@ -34,8 +35,8 @@ extern "C" {
 /** Longest path kept for the file that was loaded, including the terminator. */
 #define KFSW_TABLE_PATH_SIZE 64U
 
-/** Where this node keeps table files it writes, and the usual place to upload to. */
-#define KFSW_TABLE_DIRECTORY "/kfsw/tables"
+/** Where table files are kept: `/tables` over file transfer. */
+#define KFSW_TABLE_DIRECTORY KFSW_FTP_STORAGE_ROOT "/tables"
 
 /** Parameter table of this service. */
 #define KFSW_TABLE_PARAM_TABLE_ID 37U
@@ -143,6 +144,9 @@ int kfsw_table_revert(void);
  * So an operator can fetch what is running, change a value and upload it back
  * rather than composing a file from the manual.
  *
+ * The file can be loaded back. A parameter with an apply callback has to be alone
+ * in a file, so it is left out of a table that has other writable ones.
+ *
  * @param table Table identifier, 1..99.
  * @param path File to write, usually under @ref KFSW_TABLE_DIRECTORY, which is
  *             created if it is missing. Replaced atomically.
@@ -153,6 +157,7 @@ int kfsw_table_revert(void);
  * @retval -EACCES The parameter service is not initialized.
  * @retval -ENODEV Storage is not mounted.
  * @retval -ENOENT No such table is registered.
+ * @retval -ENOTSUP Every writable parameter needs a file of its own.
  * @retval -E2BIG The table has more entries than a file may carry.
  * @retval <0 An errno from the filesystem; any previous file is unchanged.
  */

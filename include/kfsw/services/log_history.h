@@ -45,6 +45,8 @@ struct kfsw_log_encoded {
 	bool package;
 	uint16_t size;
 	uint8_t evidence;
+	/** Over the fields above and the used data; checked after a reset. */
+	uint32_t crc;
 	uint8_t data[KFSW_LOG_ENCODED_SIZE] __aligned(8);
 };
 
@@ -64,6 +66,13 @@ struct kfsw_log_history_window {
  * requests select the newest records. Missing snapshot identities mean a changed read.
  */
 int kfsw_log_history_window(uint16_t count, struct kfsw_log_history_window *window);
+
+/**
+ * Snapshot the newest records older than @p before, protected ones among them,
+ * to page back through a ring that holds more than one read.
+ */
+int kfsw_log_history_window_before(uint16_t count, uint64_t before,
+				   struct kfsw_log_history_window *window);
 
 /**
  * Read one sequence as text. -ENOENT means it was overwritten or never

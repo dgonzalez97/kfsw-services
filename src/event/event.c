@@ -57,23 +57,7 @@ static void increment(uint32_t *value)
 
 static bool source_is_known(enum kfsw_event_source source)
 {
-	switch (source) {
-	case KFSW_EVENT_SOURCE_BOOT:
-	case KFSW_EVENT_SOURCE_COMMAND:
-	case KFSW_EVENT_SOURCE_FTP:
-	case KFSW_EVENT_SOURCE_APP:
-	case KFSW_EVENT_SOURCE_FBO:
-	case KFSW_EVENT_SOURCE_GNDWDT:
-	case KFSW_EVENT_SOURCE_RESMON:
-	case KFSW_EVENT_SOURCE_TABLE:
-	case KFSW_EVENT_SOURCE_SCRUB:
-	case KFSW_EVENT_SOURCE_FWU:
-	case KFSW_EVENT_SOURCE_LIMITS:
-	case KFSW_EVENT_SOURCE_HEALTH:
-		return true;
-	default:
-		return false;
-	}
+	return (source >= KFSW_EVENT_SOURCE_BOOT) && (source <= KFSW_EVENT_SOURCE_LAST);
 }
 
 void kfsw_event_emit(enum kfsw_event_source source, uint16_t id, enum kfsw_event_severity severity,

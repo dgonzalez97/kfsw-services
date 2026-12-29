@@ -958,14 +958,69 @@ uint32_t kfsw_param_csp_read_resends(void)
 	return (uint32_t)atomic_get(&read_resends);
 }
 
-/* Writers hold the remote lock; readers must not take it under the table lock. */
 static void count_read_resend(bool resend)
 {
-	uint32_t count = kfsw_param_csp_read_resends();
+	atomic_val_t count = atomic_get(&read_resends);
 
-	if (resend && count != UINT32_MAX) {
-		atomic_set(&read_resends, (atomic_val_t)count + 1);
+	while (resend && (uint32_t)count != UINT32_MAX &&
+	       !atomic_cas(&read_resends, count, count + 1)) {
+		count = atomic_get(&read_resends);
 	}
+}
+
+/*
+ * How long one reply may take. Unless this is the last attempt, half of a short
+ * budget is kept back: a wait as long as the budget leaves no time to ask again.
+ */
+static uint32_t reply_wait_ms(int64_t deadline, unsigned int attempt)
+{
+	uint32_t remaining = remaining_ms(deadline);
+	uint32_t half = remaining / 2U;
+
+	if (attempt + 1U < KFSW_PARAM_READ_MAX_ATTEMPTS && half >= KFSW_PARAM_READ_WAIT_MIN_MS) {
+		remaining = half;
+	}
+	return MIN(remaining, (uint32_t)CONFIG_KFSW_PARAM_TIMEOUT_MS);
+}
+
+/*
+ * One request to the list port and its reply, which the caller frees. A request
+ * says exactly what it wants, so one that gets no reply is sent again: a single
+ * lost packet must not cost a whole table. -ETIMEDOUT when none is answered.
+ */
+static int ask_list(uint16_t node, const uint8_t *request, uint16_t size, unsigned int attempts,
+		    int64_t deadline, bool resend, csp_packet_t **reply)
+{
+	for (unsigned int attempt = 0U; attempt < attempts; attempt++) {
+		uint32_t wait;
+		csp_conn_t *connection;
+		csp_packet_t *packet;
+
+		if (remaining_ms(deadline) == 0U) {
+			break;
+		}
+		connection = csp_connect(CSP_PRIO_NORM, node, CONFIG_KFSW_PARAM_LIST_PORT, 0,
+					 (CSP_O_CRC32 | KFSW_CSP_AUTHENTICATED_CONNECTION));
+		if (connection == NULL) {
+			return -ECONNREFUSED;
+		}
+		packet = csp_buffer_get(size);
+		if (packet == NULL) {
+			csp_close(connection);
+			return -ENOMEM;
+		}
+		memcpy(packet->data, request, size);
+		packet->length = size;
+		count_read_resend(resend || attempt != 0U);
+		csp_send(connection, packet);
+		wait = reply_wait_ms(deadline, attempt);
+		*reply = wait == 0U ? NULL : csp_read(connection, wait);
+		csp_close(connection);
+		if (*reply != NULL) {
+			return 0;
+		}
+	}
+	return -ETIMEDOUT;
 }
 
 /* The libparam pool holds one remote node at a time. Its destructor resets the
@@ -1073,45 +1128,21 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 	kfsw_param_table_unlock();
 
 	for (uint16_t index = 0; index <= CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE; index++) {
-		uint32_t remaining = remaining_ms(deadline);
-		csp_conn_t *connection;
+		uint8_t request[KFSW_PARAM_LIST_TABLE_REQUEST_SIZE];
+		uint16_t size = 0U;
 		csp_packet_t *packet;
 
-		if (remaining == 0U) {
-			result = -ETIMEDOUT;
-			break;
+		request[size++] = table == 0U ? KFSW_PARAM_LIST_INDEXED_VERSION
+					      : KFSW_PARAM_LIST_TABLE_VERSION;
+		if (table != 0U) {
+			request[size++] = table;
 		}
-		connection = csp_connect(CSP_PRIO_NORM, node, CONFIG_KFSW_PARAM_LIST_PORT, 0,
-					 (CSP_O_CRC32 | KFSW_CSP_AUTHENTICATED_CONNECTION));
-		if (connection == NULL) {
-			result = -ECONNREFUSED;
-			break;
-		}
-		packet = csp_buffer_get(KFSW_PARAM_LIST_TABLE_REQUEST_SIZE);
-		if (packet == NULL) {
-			csp_close(connection);
-			result = -ENOMEM;
-			break;
-		}
-		if (table == 0U) {
-			packet->data[0] = KFSW_PARAM_LIST_INDEXED_VERSION;
-			sys_put_be16(index, &packet->data[1]);
-			sys_put_be32(crc, &packet->data[3]);
-			packet->length = KFSW_PARAM_LIST_REQUEST_SIZE;
-		} else {
-			packet->data[0] = KFSW_PARAM_LIST_TABLE_VERSION;
-			packet->data[1] = table;
-			sys_put_be16(index, &packet->data[2]);
-			sys_put_be32(crc, &packet->data[4]);
-			packet->length = KFSW_PARAM_LIST_TABLE_REQUEST_SIZE;
-		}
-		count_read_resend(resend);
-		csp_send(connection, packet);
-		remaining = remaining_ms(deadline);
-		packet = remaining == 0U ? NULL : csp_read(connection, remaining);
-		csp_close(connection);
-		if (packet == NULL) {
-			result = -ETIMEDOUT;
+		sys_put_be16(index, &request[size]);
+		sys_put_be32(crc, &request[size + 2U]);
+		size += 6U;
+		result = ask_list(node, request, size, KFSW_PARAM_READ_MAX_ATTEMPTS, deadline,
+				  resend, &packet);
+		if (result != 0) {
 			break;
 		}
 		result = -EBADMSG;
@@ -1151,8 +1182,8 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 			return 0;
 		}
 		uint8_t *data = &packet->data[KFSW_PARAM_LIST_REPLY_HEADER];
-		size_t size = packet->length - KFSW_PARAM_LIST_REPLY_HEADER;
 
+		size = packet->length - KFSW_PARAM_LIST_REPLY_HEADER;
 		if (status != KFSW_PARAM_LIST_ITEM || index >= total ||
 		    validate_descriptor(data, size) != 0) {
 			csp_buffer_free(packet);
@@ -1204,37 +1235,17 @@ int kfsw_param_remote_tables(uint16_t node, kfsw_param_table_visitor_t visitor, 
 	 * until the node says there are no more.
 	 */
 	for (;;) {
-		csp_conn_t *connection;
+		const uint8_t request[] = {KFSW_PARAM_TABLES_VERSION, from};
 		csp_packet_t *packet;
-		uint32_t remaining = remaining_ms(deadline);
 		uint8_t count;
 		bool more;
 		size_t at;
 
-		if (remaining == 0U) {
-			return -ETIMEDOUT;
-		}
-		connection = csp_connect(CSP_PRIO_NORM, node, CONFIG_KFSW_PARAM_LIST_PORT, 0,
-					 (CSP_O_CRC32 | KFSW_CSP_AUTHENTICATED_CONNECTION));
-		if (connection == NULL) {
-			return -ECONNREFUSED;
-		}
-		packet = csp_buffer_get(2U);
-		if (packet == NULL) {
-			csp_close(connection);
-			return -ENOMEM;
-		}
-		packet->data[0] = KFSW_PARAM_TABLES_VERSION;
-		packet->data[1] = from;
-		packet->length = 2U;
-		csp_send(connection, packet);
-
-		remaining = remaining_ms(deadline);
-		packet = remaining == 0U ? NULL : csp_read(connection, remaining);
-		csp_close(connection);
-		if (packet == NULL) {
+		result = ask_list(node, request, sizeof(request), KFSW_PARAM_READ_MAX_ATTEMPTS,
+				  deadline, false, &packet);
+		if (result != 0) {
 			/* An older node says nothing rather than refusing. */
-			return from == 0U ? -ENOTSUP : -ETIMEDOUT;
+			return (result == -ETIMEDOUT && from == 0U) ? -ENOTSUP : result;
 		}
 		if (packet->length < KFSW_PARAM_TABLES_HEADER ||
 		    packet->data[0] != KFSW_PARAM_TABLES_VERSION) {
@@ -1449,21 +1460,6 @@ static int decode_reply(uint16_t node, csp_packet_t *packet, const param_t *cons
 	return mpack_reader_error(&reader) == mpack_ok ? 0 : -EBADMSG;
 }
 
-/*
- * How long one reply may take. Unless this is the last attempt, half of a short
- * budget is kept back: a wait as long as the budget leaves no time to ask again.
- */
-static uint32_t reply_wait_ms(int64_t deadline, unsigned int attempt)
-{
-	uint32_t remaining = remaining_ms(deadline);
-	uint32_t half = remaining / 2U;
-
-	if (attempt + 1U < KFSW_PARAM_READ_MAX_ATTEMPTS && half >= KFSW_PARAM_READ_WAIT_MIN_MS) {
-		remaining = half;
-	}
-	return MIN(remaining, (uint32_t)CONFIG_KFSW_PARAM_TIMEOUT_MS);
-}
-
 static int pull_remote_batch(uint16_t node, const param_t *const *params, size_t count,
 			     size_t *consumed, int64_t deadline, unsigned int attempt)
 {
@@ -1600,11 +1596,6 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
 }
 
 /* Callers hold the remote lock until names, reads and callbacks finish. */
-/* Fetch one descriptor.
- *
- * Returns -ENOTSUP when the node doesn't answer the lookup, so the caller can
- * fall back to the list.
- */
 /* The descriptor already held for this wire ID, when a lookup by a former name
  * answers with a parameter the cache knows under its current one.
  */
@@ -1622,13 +1613,17 @@ static bool cached_with_id(uint16_t node, uint16_t id, const param_t **found)
 	return false;
 }
 
+/* Fetch one descriptor.
+ *
+ * Returns -ENOTSUP when the node doesn't answer the lookup, so the caller can
+ * fall back to the list.
+ */
 static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool resend,
 			 const param_t **found)
 {
 	size_t length = strlen(name);
-	csp_conn_t *connection;
+	uint8_t request[1U + KFSW_PARAM_NAME_MAX];
 	csp_packet_t *packet;
-	uint32_t remaining;
 	int result;
 
 	if ((length == 0U) || (length > KFSW_PARAM_NAME_MAX)) {
@@ -1639,33 +1634,19 @@ static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool
 		return (result != 0) ? result : -EINVAL;
 	}
 
-	remaining = remaining_ms(deadline);
-	if (remaining == 0U) {
+	if (remaining_ms(deadline) == 0U) {
 		return -ETIMEDOUT;
 	}
-	connection = csp_connect(CSP_PRIO_NORM, node, CONFIG_KFSW_PARAM_LIST_PORT, 0,
-				 (CSP_O_CRC32 | KFSW_CSP_AUTHENTICATED_CONNECTION));
-	if (connection == NULL) {
-		return -ECONNREFUSED;
-	}
-	packet = csp_buffer_get(KFSW_PARAM_LIST_LOOKUP_HEADER + KFSW_PARAM_NAME_MAX);
-	if (packet == NULL) {
-		csp_close(connection);
-		return -ENOMEM;
-	}
-	packet->data[0] = KFSW_PARAM_LIST_LOOKUP_VERSION;
-	memcpy(&packet->data[1], name, length);
-	packet->length = (uint16_t)(1U + length);
-	count_read_resend(resend);
-	csp_send(connection, packet);
-
-	/* Wait one transaction timeout, not the whole budget, so the fallback still has time. */
-	remaining = MIN(remaining_ms(deadline), (uint32_t)CONFIG_KFSW_PARAM_TIMEOUT_MS);
-	packet = (remaining == 0U) ? NULL : csp_read(connection, remaining);
-	csp_close(connection);
-	if (packet == NULL) {
+	request[0] = KFSW_PARAM_LIST_LOOKUP_VERSION;
+	/* codechecker_false_positive [bugprone-not-null-terminated-result]
+	 * the request is sent with its length, not as a string.
+	 */
+	memcpy(&request[1], name, length);
+	/* Asked twice only, so the fallback below still has time. */
+	result = ask_list(node, request, (uint16_t)(1U + length), 2U, deadline, resend, &packet);
+	if (result != 0) {
 		/* No answer: an older node without lookup support. */
-		return -ENOTSUP;
+		return result == -ETIMEDOUT ? -ENOTSUP : result;
 	}
 
 	result = -EBADMSG;

@@ -245,11 +245,12 @@ config KFSW_PARAM_STRING_MAX
 
 config KFSW_PARAM_MAX_TABLES
 	int "Parameter tables the node can register"
-	default 24
+	default 32
 	range 1 100
 	help
-	  Number of parameter tables. Tables registered after this limit are
-	  rejected with an error.
+	  Number of parameter tables, 16 bytes each. Registration stops at the
+	  first table past this limit, and the node starts without parameters,
+	  so the default holds every table K-FSW has.
 
 config KFSW_PARAM_PERSIST_SAVE_WARN
 	int "Snapshots in one boot before the log says so"
@@ -338,13 +339,14 @@ config KFSW_PARAM_LIST_TIMEOUT_MS
 	range 100 120000
 	default 10000
 	help
-	  Time limit for downloading one remote table's descriptors, and so
-	  how long an operator waits for a node that does not answer. Each
-	  descriptor costs its own CRC-protected exchange, measured at 220 ms
-	  at 4800 baud, the slowest link this is meant to work on. A table is
-	  capped at 2 KB, which is 35 descriptors, so the worst table needs
-	  about 8 seconds. A whole node does not fit any budget at that rate,
-	  which is why a listing is asked for one table at a time.
+	  Time limit for downloading one remote table's descriptors. A node
+	  that does not answer is given up on sooner, after three requests of
+	  KFSW_PARAM_TIMEOUT_MS each. Each descriptor costs its own
+	  CRC-protected exchange, measured at 220 ms at 4800 baud, the slowest
+	  link this is meant to work on. A table is capped at 2 KB, which is 35
+	  descriptors, so the worst table needs about 8 seconds. A whole node
+	  does not fit any budget at that rate, which is why a listing is asked
+	  for one table at a time.
 
 config KFSW_PARAM_LIST_RDP
 	bool "Allow legacy parameter-list clients using RDP"
@@ -560,10 +562,11 @@ if KFSW_COMMAND
 config KFSW_COMMAND_MAX_COMMANDS
 	int "Maximum registered commands"
 	range 4 64
-	default 16
+	default 32
 	help
-	  Bounds the static registry. Startup fails if the composed definition
-	  sets exceed this count.
+	  Bounds the static registry, one pointer per command. Startup fails if
+	  the composed definition sets exceed this count, so the default holds
+	  every command K-FSW has.
 
 config KFSW_COMMAND_ADMISSION_MS
 	int "Command admission wait in milliseconds"

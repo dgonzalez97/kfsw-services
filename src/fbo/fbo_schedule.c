@@ -871,7 +871,8 @@ static int prepare_release(size_t index, bool utc_ok, int64_t utc,
 
 static void release(struct kfsw_fbo_schedule_entry *entry)
 {
-	struct kfsw_command_result result = {0};
+	/* What is recorded when the command cannot even be sent. */
+	struct kfsw_command_result result = {.status = KFSW_COMMAND_UNAVAILABLE};
 	size_t index = entry->index;
 	bool failed;
 	int outcome;

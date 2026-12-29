@@ -218,12 +218,18 @@ static void serve_journal(csp_conn_t *connection, const uint8_t *nonce, uint16_t
 	struct kfsw_journal_record record;
 	uint8_t status = STATUS_COMPLETE;
 	uint16_t sent = 0U;
-	uint16_t age;
 
 	(void)kfsw_journal_get_stats(&stats);
-	/* Oldest first, the order the log uses. */
-	for (age = MIN(count, stats.held); age > 0U; age--) {
-		if (kfsw_journal_get(age - 1U, &record) != 0) {
+	/* Oldest first, the order the log uses. Events are saved meanwhile, which
+	 * moves the ages, so only the first record is found by its age.
+	 */
+	const uint16_t wanted = MIN(count, stats.held);
+
+	while (sent < wanted) {
+		int result = (sent == 0U) ? kfsw_journal_get(wanted - 1U, &record)
+					  : kfsw_journal_get_after(record.sequence, &record);
+
+		if (result != 0) {
 			status = STATUS_CHANGED;
 			break;
 		}

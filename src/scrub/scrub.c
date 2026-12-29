@@ -42,24 +42,13 @@ struct region {
 	const char *name;
 	/* Flash area id, or -1 when the build has no such partition. */
 	int area;
-	/* Where the image starts inside the partition. */
-	uint32_t (*image_offset)(void);
+	/*
+	 * MCUboot's swap-using-offset mode expects an incoming image one sector
+	 * in, which is where FWU writes it. The swap leaves the previous image,
+	 * the one a revert needs, at the partition start.
+	 */
+	bool secondary;
 };
-
-static uint32_t at_partition_start(void)
-{
-	return 0U;
-}
-
-/*
- * MCUboot's swap-using-offset mode expects the secondary image one sector in,
- * which is where FWU writes it. Reading slot1 from the start would find erased
- * flash and report the region empty.
- */
-static uint32_t at_fwu_write_offset(void)
-{
-	return kfsw_fwu_slot_write_offset();
-}
 
 static const struct region regions[KFSW_SCRUB_REGIONS] = {
 	[KFSW_SCRUB_SLOT0] =
@@ -70,7 +59,6 @@ static const struct region regions[KFSW_SCRUB_REGIONS] = {
 #else
 			.area = -1,
 #endif
-			.image_offset = at_partition_start,
 		},
 	[KFSW_SCRUB_SLOT1] =
 		{
@@ -80,7 +68,7 @@ static const struct region regions[KFSW_SCRUB_REGIONS] = {
 #else
 			.area = -1,
 #endif
-			.image_offset = at_fwu_write_offset,
+			.secondary = true,
 		},
 	[KFSW_SCRUB_GOLDEN] =
 		{
@@ -90,7 +78,6 @@ static const struct region regions[KFSW_SCRUB_REGIONS] = {
 #else
 			.area = -1,
 #endif
-			.image_offset = at_partition_start,
 		},
 };
 
@@ -149,7 +136,7 @@ static int measure(const struct region *region, uint32_t *bytes, uint32_t *crc)
 {
 	const struct flash_area *area;
 	uint8_t chunk[SCRUB_CHUNK];
-	uint32_t offset = region->image_offset();
+	uint32_t offset = 0U;
 	uint32_t length;
 	uint32_t done = 0U;
 	int result;
@@ -158,6 +145,10 @@ static int measure(const struct region *region, uint32_t *bytes, uint32_t *crc)
 		return -EIO;
 	}
 	result = image_length(area, offset, &length);
+	if ((result == -ENOENT) && region->secondary) {
+		offset = kfsw_fwu_slot_write_offset();
+		result = image_length(area, offset, &length);
+	}
 	if (result != 0) {
 		flash_area_close(area);
 		return result;
