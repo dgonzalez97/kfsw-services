@@ -61,7 +61,9 @@ struct store_reader {
 	uint32_t capacity;
 	/** Sequence of the newest record found. */
 	uint16_t newest;
-	/** Slots that hold a record, so also how far back the ring goes. */
+	/** Sequence of the oldest record found, which can be from an earlier lap. */
+	uint16_t oldest;
+	/** Slots that hold a record. */
 	uint16_t written;
 	bool open;
 };
@@ -183,6 +185,9 @@ static int reader_open(uint8_t report, struct store_reader *reader)
 			reader->newest = sequence;
 			have_newest = true;
 		}
+		if ((reader->written == 1U) || ((int16_t)(sequence - reader->oldest) < 0)) {
+			reader->oldest = sequence;
+		}
 	}
 
 	if (!have_newest) {
@@ -191,10 +196,21 @@ static int reader_open(uint8_t report, struct store_reader *reader)
 	return 0;
 }
 
+/* Sequences from the oldest record to the newest. A failed write leaves a gap,
+ * so this can be more than the records held, but never more than the ring.
+ */
+static uint16_t reader_span(const struct store_reader *reader)
+{
+	uint32_t span = (uint32_t)(uint16_t)(reader->newest - reader->oldest) + 1U;
+
+	return (reader->written == 0U) ? 0U
+				       : (uint16_t)MIN(MIN(span, reader->capacity), UINT16_MAX);
+}
+
 /** Sequence of the oldest record still readable. */
 static uint16_t reader_oldest(const struct store_reader *reader)
 {
-	return (uint16_t)(reader->newest - (uint16_t)(reader->written - 1U));
+	return (uint16_t)(reader->newest - (uint16_t)(reader_span(reader) - 1U));
 }
 
 /* Reads the slot a sequence number selects, and refuses one holding something
@@ -283,7 +299,7 @@ static int walk(const struct kfsw_hk_store_filter *filter, record_visitor_t visi
 		return result;
 	}
 
-	for (uint16_t index = 0U; index < reader.written; index++) {
+	for (uint16_t index = 0U; index < reader_span(&reader); index++) {
 		struct kfsw_hk_sample sample;
 		uint16_t sequence = (uint16_t)(reader_oldest(&reader) + index);
 

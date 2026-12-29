@@ -502,13 +502,39 @@ out:
 	return result;
 }
 
+static int begin(csp_conn_t *connection, const struct kfsw_fwu_image *image,
+		 struct kfsw_fwu_status *status)
+{
+	uint8_t descriptor[KFSW_FWU_LITE_DESCRIPTOR_SIZE];
+	struct kfsw_fwu_lite_message request;
+	int result;
+
+	kfsw_fwu_lite_pack_image(image, descriptor);
+	for (unsigned int attempt = 0U;; attempt++) {
+		uint32_t resent = 0U;
+
+		result = next_request(&request, KFSW_FWU_LITE_OP_BEGIN, NULL);
+		if (result != 0) {
+			return result;
+		}
+		request.transfer_id = request.request_id;
+		request.data = descriptor;
+		request.data_size = sizeof(descriptor);
+		result = retry(connection, &request, status, image, UINT32_MAX, 0U, &resent);
+		/* Numbers restart with this node, so the first can match a transfer aborted
+		 * before the restart. After a resend it may be this one that was aborted. */
+		if (result != -ESTALE || resent != 0U || attempt != 0U) {
+			return result;
+		}
+	}
+}
+
 int kfsw_fwu_lite_send_file(uint16_t node, const char *path, struct kfsw_fwu_status *receipt,
 			    uint32_t *blocks_resent)
 {
 	struct kfsw_fwu_image image;
 	struct kfsw_fwu_status status = {0};
 	struct kfsw_fwu_lite_message request;
-	uint8_t descriptor[KFSW_FWU_LITE_DESCRIPTOR_SIZE];
 	csp_conn_t *connection;
 	int result;
 
@@ -534,14 +560,7 @@ int kfsw_fwu_lite_send_file(uint16_t node, const char *path, struct kfsw_fwu_sta
 		result = retry(connection, &request, &status, NULL, UINT32_MAX, 0U, NULL);
 	}
 	if (result == -ENOENT) {
-		result = next_request(&request, KFSW_FWU_LITE_OP_BEGIN, NULL);
-		if (result == 0) {
-			request.transfer_id = request.request_id;
-			kfsw_fwu_lite_pack_image(&image, descriptor);
-			request.data = descriptor;
-			request.data_size = sizeof(descriptor);
-			result = retry(connection, &request, &status, &image, UINT32_MAX, 0U, NULL);
-		}
+		result = begin(connection, &image, &status);
 	}
 	if (result == 0 && !kfsw_fwu_lite_same_image(&image, &status.image)) {
 		result = -ESTALE;

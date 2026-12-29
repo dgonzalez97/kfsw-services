@@ -8,6 +8,12 @@
 extern "C" {
 #endif
 
+/**
+ * @defgroup kfsw_services_authority K-FSW command authority
+ * @ingroup kfsw_services
+ * @{
+ */
+
 /** Policy classes for irreversible effects. */
 enum kfsw_authority_class {
 	KFSW_AUTHORITY_IRREVERSIBLE = 0,
@@ -43,6 +49,8 @@ bool kfsw_authority_clock_write(uint16_t node, const char *interface, bool authe
 
 /** Refusals since boot, modulo 2^32, including non-registry operations. */
 uint32_t kfsw_authority_refusals(void);
+
+/** @} */
 
 #ifdef __cplusplus
 }

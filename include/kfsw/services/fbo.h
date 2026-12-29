@@ -267,7 +267,10 @@ struct kfsw_fbo_schedule_status {
  * @retval -ENODATA An absolute entry while the clock has not been set.
  * @retval -ENOENT The command is not registered.
  * @retval -EACCES The registry is not frozen.
- * @retval -ENOSPC The queue is full; nothing changed.
+ * @retval -EPERM An irreversible command for this node: it would be refused
+ * when it came due, because a release has no sender to authorize.
+ * @retval -ENOSPC Every slot holds an entry still waiting or running; nothing
+ *         changed. Otherwise a full queue gives up its oldest finished entry.
  * @retval -EEXIST An entry with this content is already live; @p index names it.
  * @retval -ENOTSUP @p node is another node and this build has no remote
  *         commanding.
