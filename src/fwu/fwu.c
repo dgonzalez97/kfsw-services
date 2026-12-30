@@ -921,6 +921,20 @@ int kfsw_fwu_get_status(struct kfsw_fwu_status *status)
 	return 0;
 }
 
+int kfsw_fwu_try_get_status(struct kfsw_fwu_status *status)
+{
+	if (status == NULL) {
+		return -EINVAL;
+	}
+	if (k_mutex_lock(&fwu_lock, K_NO_WAIT) != 0) {
+		return -EBUSY;
+	}
+	*status = fwu_state;
+	k_mutex_unlock(&fwu_lock);
+
+	return 0;
+}
+
 const char *kfsw_fwu_state_name(enum kfsw_fwu_state state)
 {
 	switch (state) {

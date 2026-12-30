@@ -98,6 +98,7 @@ int kfsw_health_register(const char *name, uint32_t deadline_ms, uint8_t *handle
  *
  * @retval 0 No longer watched.
  * @retval -EINVAL The handle is not registered.
+ * @retval -EPERM The entry is internal, such as the workqueue heartbeat.
  */
 int kfsw_health_unregister(uint8_t handle);
 
@@ -108,6 +109,7 @@ int kfsw_health_unregister(uint8_t handle);
  *
  * @retval 0 Recorded.
  * @retval -EINVAL The handle is not registered.
+ * @retval -EPERM The entry is internal, such as the workqueue heartbeat.
  */
 int kfsw_health_report(uint8_t handle);
 

@@ -15,7 +15,7 @@ events, commands, health, firmware update and housekeeping.
 | Journal | `KFSW_JOURNAL` | Boot reports and selected events saved to storage |
 | Commands | `KFSW_COMMAND` | Typed commands with typed results, local or remote |
 | Health | `KFSW_HEALTH` | Component deadlines and the watchdog |
-| Ground watchdog | `KFSW_GNDWDT` | CSP feed with `KFSWWSFK`; `ground_wtd get` reads the countdown |
+| Ground watchdog | `KFSW_GNDWDT` | CSP feed with `KFSWWSFK`; `ground_wtd_cnt` reads the countdown |
 | Resource monitor | `KFSW_RESMON` | Thread stack use and alert events |
 | Firmware update | `KFSW_FWU` | Receives and checks an image and hands it to the bootloader |
 | Housekeeping | `KFSW_HK` | Collects a set of values together and keeps the samples |
@@ -23,8 +23,8 @@ events, commands, health, firmware update and housekeeping.
 | Limits | `KFSW_LIMITS` | Watches numeric parameters and releases a command when one crosses a bound |
 | Tables | `KFSW_TABLE` | A whole table uploaded as a file, checked before any of it takes effect |
 | Remote execution | `KFSW_REMEXEC` | Runs commands a composition offers, for a caller on another node |
-| Boot budget | `KFSW_BOOT_BUDGET` | Spends an attempt on every unexplained reset, before `main()` |
-| Golden recovery | `KFSW_GOLDEN` | Installs the recovery image when the budget runs out |
+| Boot budget | `KFSW_BOOT_BUDGET` | Refills the startup count MCUboot spends, once a run is stable |
+| Golden recovery | `KFSW_GOLDEN` | Reports the recovery image and enters it on command |
 | Image scrub | `KFSW_SCRUB` | Re-reads the image slots against a learned CRC32 and reports a change |
 
 Kconfig selects each service and checks its dependencies. Local parameters,
@@ -92,19 +92,19 @@ retained; use the reset-cause flags to distinguish power loss from other resets.
 
 ## Boot budget
 
-`CONFIG_KFSW_BOOT_BUDGET` spends one attempt for every reset that was not a
-commanded reboot, from a `SYS_INIT` at `POST_KERNEL` 52, before `main()`. The
-count lives in the platform boot store, not in the parameter snapshot, so
-restoring an old snapshot cannot hand back attempts already spent.
+The MCUboot hook in `kfsw-platform` spends one attempt on every start of the
+application image, commanded reboots included. This service only reads and
+refills the count. It lives in the platform boot store, not in the parameter
+snapshot, so restoring an old snapshot cannot hand back attempts already spent.
 
-When the count reaches zero the service installs the recovery image through the
-update service and restarts. A run that stays healthy for
-`CONFIG_KFSW_BOOT_BUDGET_STABLE_S` refills it, so only startups that never
-became stable accumulate.
+At zero, MCUboot starts the recovery image in place and leaves the application
+image where it is. With `CONFIG_KFSW_BOOT_BUDGET`, a run that stays healthy for
+`CONFIG_KFSW_BOOT_BUDGET_STABLE_S` refills the count, so only startups that
+never became stable accumulate.
 
 The option depends on `!KFSW_GOLDEN_IMAGE`: recovery neither spends attempts
-nor runs the stable check. Recovery instead refills the record once at its own
-startup, which retries an install-time refill that failed.
+nor runs the stable check. A node stays in recovery until the ground refills
+the count or activates a new image.
 
 A damaged record, meaning a maximum that is not 3, 5 or 10 or a remaining count
 above the maximum, restarts from the compiled maximum and is reported.
@@ -155,8 +155,10 @@ reuses one ticket within an invocation; a new invocation is a new operation.
 Tickets expire and are lost on reset. A lost reply can still leave the outcome
 unknown.
 
-Tickets do not authenticate commands. The source authentication flag remains
-false; optional radio encryption protects that link separately.
+Tickets do not authenticate commands. A reboot, an image activation and Golden
+entry need the four-digit `CONFIG_KFSW_NODE_PIN`. The `KFSW_AUTHORITY_*`
+allowlists admit the other protected actions by source node and link. The PIN
+travels in clear text; optional radio encryption protects that link separately.
 
 ## Health
 
@@ -174,7 +176,7 @@ service, or through FWU lite, which sends blocks with their own checksum and
 resends failed ones for poor links.
 
 FWU lite separates upload from activation: a verified image waits for
-`fwu flash`. A successful FTP upload to the reserved firmware path schedules
+`fwu_lite flash`. A successful FTP upload to the reserved firmware path schedules
 the trial boot immediately. Both paths expose the slots for readback.
 
 MCUboot checks the signature and reverts an image that isn't confirmed.
@@ -251,7 +253,8 @@ writes them to a file. A report can also be sent periodically as a beacon with
 
 ## Limits
 
-- No per-node command authorization.
+- Commands outside the PIN and the `KFSW_AUTHORITY_*` classes are accepted from
+  any node.
 - No general event rate limiting or coalescing.
 - File procedures have bounded waits, but no persistent flight planner.
 
