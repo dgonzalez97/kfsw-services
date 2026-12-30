@@ -641,7 +641,8 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	k_mutex_unlock(&queue_lock);
 
 	k_sem_give(&wake);
-	kfsw_log_info("FBO: entry %u scheduled, %s, queue 0x%08x", *index, line, added_hash);
+	kfsw_log_info("FBO: entry %u scheduled, %.*s, queue 0x%08x", *index,
+		      kfsw_command_log_length(line), line, added_hash);
 	return 0;
 }
 
@@ -899,10 +900,11 @@ static void release(struct kfsw_fbo_schedule_entry *entry)
 	(void)save();
 	k_mutex_unlock(&queue_lock);
 	if (failed) {
-		kfsw_log_error("FBO: entry %u released %s and failed (%d)", (unsigned int)index,
-			       entry->line, outcome);
+		kfsw_log_error("FBO: entry %u released %.*s and failed (%d)", (unsigned int)index,
+			       kfsw_command_log_length(entry->line), entry->line, outcome);
 	} else {
-		kfsw_log_info("FBO: entry %u released %s", (unsigned int)index, entry->line);
+		kfsw_log_info("FBO: entry %u released %.*s", (unsigned int)index,
+			      kfsw_command_log_length(entry->line), entry->line);
 	}
 }
 

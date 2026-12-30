@@ -241,6 +241,18 @@ int kfsw_command_parse_arg(const char *text, enum kfsw_command_type type,
 int kfsw_command_find(const char *name, struct kfsw_command_info *info);
 
 /**
+ * How much of a command line may go into a log, for use with "%.*s".
+ *
+ * The arguments are left out when the command takes a PIN, or when this node
+ * does not know it: the line may be for another node, and logs are readable
+ * without a PIN.
+ *
+ * @param line Command line, the name first.
+ * @return Number of characters from the start of @p line.
+ */
+int kfsw_command_log_length(const char *line);
+
+/**
  * Invoke a command on this node by name.
  * Handler results are preserved. A handler return of -EBUSY is mapped to -EIO
  * so callers can distinguish execution from refusal.
