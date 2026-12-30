@@ -248,18 +248,30 @@ struct kfsw_param_definition {
 	const char *unit;
 	const char *description;
 	void *value;
-	union kfsw_param_scalar default_value;
-	/** Compiled default for a KFSW_PARAM_STRING; NULL means empty. */
-	const char *default_text;
-	kfsw_param_validator_t validate;
+	/**
+	 * Default, validator and change callback. @c type selects the member that is
+	 * read: the scalar one, the string one or the data one. They share storage
+	 * because the definitions are a large part of the image.
+	 */
+	union {
+		union kfsw_param_scalar default_value;
+		/** Compiled default for a KFSW_PARAM_STRING; NULL means empty. */
+		const char *default_text;
+		/** Compiled default for a KFSW_PARAM_DATA; NULL means all zero. */
+		const uint8_t *default_data;
+	};
+	union {
+		kfsw_param_validator_t validate;
+		kfsw_param_text_validator_t validate_text;
+		kfsw_param_data_validator_t validate_data;
+	};
+	union {
+		kfsw_param_changed_t changed;
+		kfsw_param_text_changed_t changed_text;
+		kfsw_param_data_changed_t changed_data;
+	};
+	/** Scalars only. */
 	kfsw_param_apply_t apply;
-	kfsw_param_changed_t changed;
-	kfsw_param_text_validator_t validate_text;
-	kfsw_param_text_changed_t changed_text;
-	kfsw_param_data_validator_t validate_data;
-	kfsw_param_data_changed_t changed_data;
-	/** Compiled default for a KFSW_PARAM_DATA; NULL means all zero. */
-	const uint8_t *default_data;
 	kfsw_param_sample_t sample;
 };
 

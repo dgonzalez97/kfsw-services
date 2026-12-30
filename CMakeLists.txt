@@ -141,6 +141,13 @@ if(CONFIG_KFSW_PARAM_CSP)
         PROPERTIES COMPILE_OPTIONS "-Wno-double-promotion"
     )
 
+    # Every mpack assertion carries its file name. Leave the folders out: they
+    # differ between checkouts and take flash.
+    target_compile_options(kfsw_libparam PRIVATE
+        "-fmacro-prefix-map=${KFSW_LIBPARAM_ROOT}/src/mpack/="
+        "-fmacro-prefix-map=${KFSW_LIBPARAM_ROOT}/include/mpack/="
+    )
+
     # libparam prints diagnostics with printf. They are redirected to debug log
     # lines in src/parameter/libparam_print.c instead of editing the library.
     target_compile_options(kfsw_libparam

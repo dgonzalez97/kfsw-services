@@ -738,8 +738,8 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 	}
 
 	flags = definition->flags;
-	if ((definition->apply != NULL) || (definition->changed != NULL) ||
-	    (definition->changed_text != NULL) || (definition->changed_data != NULL)) {
+	/* changed shares its storage with the string and data callbacks. */
+	if ((definition->apply != NULL) || (definition->changed != NULL)) {
 		flags |= KFSW_PARAM_FLAG_LIVE;
 	}
 
