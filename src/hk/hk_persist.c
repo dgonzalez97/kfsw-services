@@ -203,9 +203,10 @@ static int save_snapshot(uint64_t *revision)
 
 /*
  * Read and check the file into restored[]. With ask_nodes false, a file that
- * names another node without a width gives -EAGAIN.
+ * names another node without a width gives -EAGAIN. A report whose parameter no
+ * longer exists is left out and counted in lost; -ENOENT means there is no file.
  */
-static int stage_snapshot(bool ask_nodes)
+static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 {
 	struct fs_file_t file;
 	struct fs_dirent info;
@@ -219,6 +220,7 @@ static int stage_snapshot(bool ask_nodes)
 	ssize_t read;
 	int result;
 
+	*lost = 0U;
 	if (!kfsw_storage_is_ready()) {
 		return -ENODEV;
 	}
@@ -331,6 +333,13 @@ static int stage_snapshot(bool ask_nodes)
 		result = kfsw_hk_prepare_definition(report, entries, count,
 						    ask_nodes && version < 4U ? NULL : widths,
 						    &item->definition);
+		if (result == -ENOENT) {
+			/* Another image had this parameter. The other reports stand. */
+			kfsw_log_warning("HK: saved report %u left out", report);
+			memset(item, 0, sizeof(*item));
+			(*lost)++;
+			continue;
+		}
 		if (result != 0) {
 			return result;
 		}
@@ -393,16 +402,17 @@ int kfsw_hk_persist_save(void)
 
 int kfsw_hk_persist_load(void)
 {
+	uint16_t lost;
 	int result;
 
 	/* Changes release the config lock before waiting for the file lock. */
 	kfsw_hk_restore_begin();
 	k_mutex_lock(&file_lock, K_FOREVER);
-	result = stage_snapshot(false);
+	result = stage_snapshot(false, &lost);
 	if (result == 0) {
 		result = commit_snapshot();
 	}
-	kfsw_hk_restore_end(result);
+	kfsw_hk_restore_end(result, lost != 0U);
 	k_mutex_unlock(&file_lock);
 	return result;
 }
@@ -416,6 +426,7 @@ static bool may_answer_later(int result)
 
 void kfsw_hk_persist_resolve(void)
 {
+	uint16_t lost;
 	int result;
 
 	if (!kfsw_hk_restore_pending()) {
@@ -423,7 +434,7 @@ void kfsw_hk_persist_resolve(void)
 	}
 	/* Settings stay usable while the nodes are asked. */
 	k_mutex_lock(&file_lock, K_FOREVER);
-	result = stage_snapshot(true);
+	result = stage_snapshot(true, &lost);
 	k_mutex_unlock(&file_lock);
 	if (may_answer_later(result)) {
 		return;
@@ -436,8 +447,11 @@ void kfsw_hk_persist_resolve(void)
 	} else if (result == 0) {
 		result = commit_snapshot();
 	}
-	kfsw_hk_restore_end(result);
-	if (result == 0) {
+	kfsw_hk_restore_end(result, lost != 0U);
+	if (result == 0 && lost != 0U) {
+		/* Saving now would drop the reports that were left out. */
+		kfsw_log_warning("HK: %u saved reports left out; the file is kept", lost);
+	} else if (result == 0) {
 		kfsw_log_info("HK: saved reports restored, now with their widths");
 		(void)kfsw_hk_persist_save();
 	} else if (result != -ECANCELED) {
