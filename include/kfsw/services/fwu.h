@@ -70,7 +70,7 @@ void kfsw_golden_update_get_status(struct kfsw_golden_update_status *status);
 
 /** Backend transfer principal. Peer identity is supplied by the transport. */
 enum kfsw_fwu_owner_kind {
-	/** Ordinary local API (peer zero), or Golden installation (peer one). */
+	/** Ordinary local API; peer is zero. */
 	KFSW_FWU_OWNER_LOCAL = 0,
 	/** Reserved firmware upload through FTP; peer is the source node. */
 	KFSW_FWU_OWNER_FTP = 1,
@@ -299,7 +299,7 @@ int kfsw_fwu_files_mount(void);
  *
  * Repeated finish of a ready transfer succeeds without another boot request
  * or counter increment. On success the image is marked to be tried once. It
- * becomes permanent only if it confirms itself after booting; otherwise the
+ * becomes permanent only if it is confirmed after booting; otherwise the
  * bootloader restores the previous image.
  *
  * Recovery instead leaves A ready for signature verification on an explicitly
@@ -337,6 +337,19 @@ int kfsw_fwu_abort(void);
  * @retval -EINVAL @p status is NULL.
  */
 int kfsw_fwu_get_status(struct kfsw_fwu_status *status);
+
+/**
+ * @brief Like kfsw_fwu_get_status(), without waiting for a running operation.
+ *
+ * An erase or an image check holds the update state for its whole length.
+ *
+ * @param[out] status Destination snapshot, unchanged on error.
+ *
+ * @retval 0 The snapshot was written.
+ * @retval -EBUSY An update operation is running.
+ * @retval -EINVAL @p status is NULL.
+ */
+int kfsw_fwu_try_get_status(struct kfsw_fwu_status *status);
 
 /**
  * @brief Human-readable name for a state, for shells and logs.

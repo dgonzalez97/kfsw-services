@@ -973,8 +973,10 @@ bool kfsw_hk_restore_pending(void)
 	return pending;
 }
 
-/* -EAGAIN keeps the file for the HK thread; -ECANCELED leaves the state alone. */
-void kfsw_hk_restore_end(int result)
+/* -EAGAIN keeps the file for the HK thread; -ECANCELED leaves the state alone.
+ * With lost_reports the rest was restored and the file holds more than that.
+ */
+void kfsw_hk_restore_end(int result, bool lost_reports)
 {
 	kfsw_hk_lock();
 	restore_pending = result == -EAGAIN;
@@ -986,7 +988,8 @@ void kfsw_hk_restore_end(int result)
 	}
 	if (result == 0) {
 		config_revision++;
-		stats.settings_dirty = false;
+		stats.settings_dirty = lost_reports;
+		stats.last_load_error = lost_reports ? -ESTALE : 0;
 	}
 	restoring = false;
 	kfsw_hk_unlock();

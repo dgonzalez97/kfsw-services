@@ -67,6 +67,10 @@ struct saved_value {
 };
 
 static K_MUTEX_DEFINE(table_lock);
+/* Guards status alone. The parameter samplers take the parameter lock first and
+ * then this one, so nothing may wait for another lock while holding it.
+ */
+static K_MUTEX_DEFINE(status_lock);
 static uint8_t image[KFSW_TABLE_MAX_BYTES];
 static struct saved_value saved[KFSW_TABLE_MAX_ENTRIES];
 static uint16_t saved_count;
@@ -387,19 +391,23 @@ int kfsw_table_load(const char *path, struct kfsw_table_report *report)
 	}
 	memcpy(saved, pending, local.entries * sizeof(saved[0]));
 	saved_count = local.entries;
+	k_mutex_lock(&status_lock, K_FOREVER);
 	status.state = KFSW_TABLE_LOADED;
 	status.table = local.table;
 	status.entries = local.entries;
 	count_up(&status.loads);
 	(void)strncpy(status.path, path, sizeof(status.path) - 1U);
 	status.path[sizeof(status.path) - 1U] = '\0';
+	k_mutex_unlock(&status_lock);
 out:
 	kfsw_param_table_unlock();
 	if (result != 0) {
 		if (local.reason == 0) {
 			local.reason = result;
 		}
+		k_mutex_lock(&status_lock, K_FOREVER);
 		count_up(&status.rejections);
+		k_mutex_unlock(&status_lock);
 	}
 	k_mutex_unlock(&table_lock);
 
@@ -462,8 +470,10 @@ int kfsw_table_revert(void)
 		restored++;
 	}
 	saved_count = 0U;
+	k_mutex_lock(&status_lock, K_FOREVER);
 	status.state = KFSW_TABLE_REVERTED;
 	count_up(&status.reverts);
+	k_mutex_unlock(&status_lock);
 out:
 	kfsw_param_table_unlock();
 	k_mutex_unlock(&table_lock);
@@ -602,9 +612,9 @@ int kfsw_table_get_status(struct kfsw_table_status *out)
 	if (out == NULL) {
 		return -EINVAL;
 	}
-	k_mutex_lock(&table_lock, K_FOREVER);
+	k_mutex_lock(&status_lock, K_FOREVER);
 	*out = status;
-	k_mutex_unlock(&table_lock);
+	k_mutex_unlock(&status_lock);
 	return 0;
 }
 

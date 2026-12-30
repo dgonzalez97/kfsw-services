@@ -99,7 +99,7 @@ uint64_t kfsw_hk_config_revision(void);
 bool kfsw_hk_save_blocked(void);
 void kfsw_hk_save_result(uint64_t revision, int result);
 void kfsw_hk_restore_begin(void);
-void kfsw_hk_restore_end(int result);
+void kfsw_hk_restore_end(int result, bool lost_reports);
 void kfsw_hk_restore_report(uint8_t report, const struct kfsw_hk_definition *definition,
 			    uint32_t period_ms);
 int kfsw_hk_persist_load(void);

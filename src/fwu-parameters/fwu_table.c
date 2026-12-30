@@ -27,7 +27,10 @@ static void sample_status(void)
 {
 	struct kfsw_fwu_status status;
 
-	if (kfsw_fwu_get_status(&status) != 0) {
+	/* The caller holds the parameter lock, which every other parameter user
+	 * needs. During an erase or an image check the last values stand.
+	 */
+	if (kfsw_fwu_try_get_status(&status) != 0) {
 		return;
 	}
 	fwu_total_size = status.total_size;
