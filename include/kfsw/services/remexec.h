@@ -96,7 +96,7 @@ struct kfsw_remexec_allowlist {
  */
 struct kfsw_remexec_reply {
 	enum kfsw_remexec_status status;
-	/** What the shell handler returned. Meaningful for OK and FAILED. */
+	/** What the shell handler returned. Meaningful for OK, FAILED and TIMEOUT. */
 	int32_t command_result;
 	/** Bytes the command printed. */
 	uint32_t produced;

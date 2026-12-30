@@ -7,7 +7,14 @@
 
 #include <kfsw/services/parameter.h>
 
+/* Replies to a write, beside libparam's acknowledgement. */
 #define KFSW_PARAM_PUSH_DENIED 0x02U
+#define KFSW_PARAM_PUSH_REFUSED 0x04U
+/* In a write: the sender knows KFSW_PARAM_PUSH_REFUSED. Another libparam client
+ * takes any reply for success, so without this flag a refused value stays
+ * unanswered.
+ */
+#define KFSW_PARAM_PUSH_TELL 0x08U
 
 #define KFSW_PARAM_MAX_DEFINITIONS CONFIG_KFSW_PARAM_MAX_DEFINITIONS
 #define KFSW_PARAM_MAX_TABLES CONFIG_KFSW_PARAM_MAX_TABLES

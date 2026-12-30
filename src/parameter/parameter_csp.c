@@ -466,7 +466,7 @@ static int push_allowed(csp_packet_t *packet)
 			}
 			if (kfsw_param_validate_entry(entry, &value) != 0) {
 				kfsw_log_warning("Remote parameter '%s' refused", param->name);
-				return -EINVAL;
+				return -ERANGE;
 			}
 			if (entry->definition->apply != NULL) {
 				fallible = entry;
@@ -486,7 +486,7 @@ static int push_allowed(csp_packet_t *packet)
 		if (result != 0) {
 			kfsw_log_warning("Remote parameter '%s' application failed: %d",
 					 fallible->info.name, result);
-			return -EINVAL;
+			return -ERANGE;
 		}
 	}
 	return 0;
@@ -527,9 +527,12 @@ static void serve_values(csp_packet_t *packet)
 			kfsw_param_sample_all();
 		}
 		param_serve(packet);
-	} else if (result == -EACCES && !(packet->data[1] & PARAM_FLAG_NOACK)) {
+	} else if ((packet->data[1] & PARAM_FLAG_NOACK) == 0U &&
+		   (result == -EACCES ||
+		    (result == -ERANGE && (packet->data[1] & KFSW_PARAM_PUSH_TELL) != 0U))) {
 		packet->data[0] = PARAM_PUSH_RESPONSE;
-		packet->data[1] = KFSW_PARAM_PUSH_DENIED;
+		packet->data[1] =
+			result == -EACCES ? KFSW_PARAM_PUSH_DENIED : KFSW_PARAM_PUSH_REFUSED;
 		packet->length = 2U;
 		csp_sendto_reply(packet, packet, CSP_O_SAME);
 	} else {
@@ -1557,7 +1560,7 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
 		return -ENOMEM;
 	}
 	packet->data[0] = PARAM_PUSH_REQUEST_V2;
-	packet->data[1] = 0U;
+	packet->data[1] = KFSW_PARAM_PUSH_TELL;
 	param_queue_init(&queue, &packet->data[2], PARAM_SERVER_MTU - 2, 0, PARAM_QUEUE_TYPE_SET,
 			 KFSW_PARAM_PROTOCOL_VERSION);
 	if (param_queue_add(&queue, param, -1,
@@ -1583,6 +1586,9 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
 		if (packet->length == 2U && packet->data[0] == PARAM_PUSH_RESPONSE &&
 		    packet->data[1] == KFSW_PARAM_PUSH_DENIED) {
 			result = -EPERM;
+		} else if (packet->length == 2U && packet->data[0] == PARAM_PUSH_RESPONSE &&
+			   packet->data[1] == KFSW_PARAM_PUSH_REFUSED) {
+			result = -ERANGE;
 		} else if ((packet->length >= 2U) && (packet->data[0] == PARAM_PUSH_RESPONSE) &&
 			   ((packet->data[1] & PARAM_FLAG_END) != 0U)) {
 			result = 0;

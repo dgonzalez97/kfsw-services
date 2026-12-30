@@ -487,6 +487,7 @@ int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, v
  * Write a scalar parameter on a selected CSP node.
  * @retval -EACCES The descriptor is read-only.
  * @retval -EPERM The remote node refused activation authority.
+ * @retval -ERANGE The remote node refused the value. An older node does not answer.
  */
 int kfsw_param_remote_set(uint16_t node, const char *name, const struct kfsw_param_value *value);
 
