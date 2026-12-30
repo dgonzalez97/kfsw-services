@@ -156,7 +156,10 @@ bool kfsw_remexec_is_initialized(void);
 /** Read the lifetime totals. Returns 0, or -EINVAL when @p stats is NULL. */
 int kfsw_remexec_get_stats(struct kfsw_remexec_stats *stats);
 
-/** The most recent refusal, as the operator was told it. Empty before any. */
+/**
+ * The most recent refusal. Empty before any. For a command that is not offered
+ * it holds the first word only, because an argument may be a PIN.
+ */
 const char *kfsw_remexec_last_refusal(void);
 
 /**
