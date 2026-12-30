@@ -36,7 +36,7 @@ jobs:
           path: k-fsw
 
       - name: Set up the workspace
-        timeout-minutes: 15
+        timeout-minutes: 30
         uses: ./k-fsw/.github/actions/workspace
         with:
           packages: cppcheck clang-format

@@ -411,7 +411,7 @@ static int run_procedure(const char *name)
 			break;
 		}
 		line_number++;
-		if ((result == 0) && skip_next) {
+		if (skip_next) {
 			skip_next = false;
 			kfsw_fbo_count_skipped(line_number);
 			continue;

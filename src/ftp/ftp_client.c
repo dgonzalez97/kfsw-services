@@ -697,8 +697,9 @@ int kfsw_ftp_get_ex(uint16_t node, const char *remote_path, const char *local_pa
 		result = -EBADMSG;
 	}
 	if (result == 0) {
-		result = kfsw_ftp_check_space(client_workspace.path,
-					      transfer.total_size - transfer.offset);
+		result = kfsw_ftp_check_transfer_space(client_workspace.path,
+						       client_workspace.temporary_path,
+						       transfer.total_size, transfer.offset);
 	}
 	if (result == 0) {
 		result = prepare_partial(&transfer, partial_crc32);

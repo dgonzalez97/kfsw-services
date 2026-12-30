@@ -75,6 +75,22 @@ int kfsw_ftp_check_space(const char *path, uint32_t bytes)
 	return 0;
 }
 
+int kfsw_ftp_check_transfer_space(const char *path, const char *temporary_path, uint32_t total_size,
+				  uint32_t offset)
+{
+	struct fs_dirent partial;
+	struct fs_statvfs volume;
+	uint32_t freed = 0U;
+
+	if ((offset == 0U) && (fs_stat(temporary_path, &partial) == 0) &&
+	    (fs_statvfs(path, &volume) == 0)) {
+		/* Whole blocks only: the last one may be shared or stored inline. */
+		freed = (uint32_t)MIN(partial.size - (partial.size % volume.f_frsize),
+				      (size_t)total_size);
+	}
+	return kfsw_ftp_check_space(path, total_size - offset - freed);
+}
+
 int kfsw_ftp_make_temporary_path(const char *path, char *temporary_path, size_t temporary_path_size)
 {
 	static const char suffix[] = ".part";

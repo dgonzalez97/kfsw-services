@@ -163,26 +163,38 @@ static void finish(struct kfsw_remexec_reply *reply)
 	}
 }
 
-/** Refuse, and leave a reason the operator and the parameter table can read. */
-static void refuse(struct kfsw_remexec_reply *reply, enum kfsw_remexec_status status,
-		   const char *reason)
+/** Refuse with @p reason, and keep @p kept for the log and the parameter table. */
+static void refuse_and_keep(struct kfsw_remexec_reply *reply, enum kfsw_remexec_status status,
+			    const char *reason, const char *kept)
 {
 	reset_reply(reply);
 	reply->status = status;
 	append(reply, reason);
 	finish(reply);
-	(void)strncpy(service.last_refusal, reason, sizeof(service.last_refusal) - 1U);
+	(void)strncpy(service.last_refusal, kept, sizeof(service.last_refusal) - 1U);
 	service.last_refusal[sizeof(service.last_refusal) - 1U] = '\0';
 	saturating_increment(&service.stats.refused);
 	kfsw_log_warning("Remote execution refused: %s", service.last_refusal);
 }
 
+static void refuse(struct kfsw_remexec_reply *reply, enum kfsw_remexec_status status,
+		   const char *reason)
+{
+	refuse_and_keep(reply, status, reason, reason);
+}
+
 static void refuse_not_offered(struct kfsw_remexec_reply *reply, const char *command)
 {
 	char reason[KFSW_REMEXEC_REFUSAL_MAX];
+	char kept[KFSW_REMEXEC_REFUSAL_MAX];
+	const char *space = strchr(command, ' ');
+	int name = (space != NULL) ? (int)(space - command) : (int)strlen(command);
 
 	(void)snprintk(reason, sizeof(reason), "'%s' is not offered for remote execution", command);
-	refuse(reply, KFSW_REMEXEC_NOT_OFFERED, reason);
+	/* An argument may be a PIN, and what is kept can be read without one. */
+	(void)snprintk(kept, sizeof(kept), "'%.*s' is not offered for remote execution", name,
+		       command);
+	refuse_and_keep(reply, KFSW_REMEXEC_NOT_OFFERED, reason, kept);
 }
 
 static bool printable(const char *text)

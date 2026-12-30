@@ -233,6 +233,30 @@ int kfsw_command_parse_arg(const char *text, enum kfsw_command_type type,
 	return 0;
 }
 
+int kfsw_command_log_length(const char *line)
+{
+	size_t start = 0U;
+	size_t end;
+
+	while ((line[start] == ' ') || (line[start] == '\t')) {
+		start++;
+	}
+	end = start;
+	while ((line[end] != '\0') && (line[end] != ' ') && (line[end] != '\t')) {
+		end++;
+	}
+	for (size_t index = 0U; index < registry_count; index++) {
+		const struct kfsw_command_definition *definition = registry[index];
+
+		if ((strlen(definition->name) == end - start) &&
+		    (memcmp(definition->name, &line[start], end - start) == 0) &&
+		    ((definition->flags & KFSW_COMMAND_FLAG_PIN) == 0U)) {
+			return (int)strlen(line);
+		}
+	}
+	return (int)end;
+}
+
 int kfsw_command_find(const char *name, struct kfsw_command_info *info)
 {
 	const struct kfsw_command_definition *definition;

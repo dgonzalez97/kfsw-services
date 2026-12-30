@@ -233,8 +233,9 @@ static int prepare_upload_target(struct kfsw_ftp_transfer *transfer, bool may_re
 		}
 	}
 	/* Refused before the note, so a refused upload leaves nothing behind. */
-	result = kfsw_ftp_check_space(server_workspace.path,
-				      transfer->total_size - transfer->offset);
+	result = kfsw_ftp_check_transfer_space(server_workspace.path,
+					       server_workspace.temporary_path,
+					       transfer->total_size, transfer->offset);
 	if (result != 0) {
 		return result;
 	}
