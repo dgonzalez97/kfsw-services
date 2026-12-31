@@ -173,9 +173,9 @@ reuses one ticket within an invocation; a new invocation is a new operation.
 Tickets expire and are lost on reset. A lost reply can still leave the outcome
 unknown.
 
-Tickets do not authenticate commands. A reboot, an image activation and Golden
-entry need the four-digit `CONFIG_KFSW_NODE_PIN`. The `KFSW_AUTHORITY_*`
-allowlists admit the other protected actions by source node and link. The PIN
+Tickets do not authenticate commands. Protected actions need the four-digit
+`CONFIG_KFSW_NODE_PIN` of the target, from any node: reboot, Golden entry,
+firmware upload and activation, protected parameters and the clock. The PIN
 travels in clear text; optional radio encryption protects that link separately.
 
 ## Health
@@ -271,8 +271,7 @@ writes them to a file. A report can also be sent periodically as a beacon with
 
 ## Limits
 
-- Commands outside the PIN and the `KFSW_AUTHORITY_*` classes are accepted from
-  any node.
+- Commands that do not take the PIN are accepted from any node.
 - No general event rate limiting or coalescing.
 - File procedures have bounded waits, but no persistent flight planner.
 

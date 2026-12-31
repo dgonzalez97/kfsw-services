@@ -1,6 +1,7 @@
 #ifndef KFSW_SERVICES_FTP_INTERNAL_H
 #define KFSW_SERVICES_FTP_INTERNAL_H
 
+#include <kfsw/services/authority.h>
 #include <kfsw/services/fwu.h>
 
 #include <stdbool.h>
@@ -127,6 +128,8 @@ struct kfsw_ftp_transfer {
 	 */
 	bool firmware;
 	struct kfsw_fwu_handle firmware_handle;
+	/* PIN in the request, or NULL. Valid until the request frame is released. */
+	const char *pin;
 };
 
 /* Extended request payload: BE32 gap_ms, source offset, length; range flag 2.
@@ -136,6 +139,10 @@ struct kfsw_ftp_transfer {
  */
 #define KFSW_FTP_FLAG_RANGE 0x02U
 #define KFSW_FTP_OPTIONS_SIZE 12U
+/* A firmware upload adds the PIN of the target after the options. A node
+ * without it refuses the longer payload as an invalid request.
+ */
+#define KFSW_FTP_OPTIONS_PIN_SIZE (KFSW_FTP_OPTIONS_SIZE + KFSW_AUTHORITY_PIN_SIZE)
 void kfsw_ftp_status_begin(bool server, uint32_t request_id);
 void kfsw_ftp_status_progress(bool server, uint32_t done, uint32_t total);
 void kfsw_ftp_status_end(bool server, int error);

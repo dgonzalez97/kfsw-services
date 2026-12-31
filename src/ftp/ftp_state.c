@@ -165,7 +165,9 @@ int kfsw_ftp_options_check(const struct kfsw_ftp_options *options, bool upload)
 	if (options->gap_ms > CONFIG_KFSW_FTP_MAX_GAP_MS ||
 	    (options->range && (upload || options->length > CONFIG_KFSW_FTP_MAX_RANGE_BYTES ||
 				options->offset > UINT32_MAX - options->length)) ||
-	    (!options->range && (options->offset != 0U || options->length != 0U))) {
+	    (!options->range && (options->offset != 0U || options->length != 0U)) ||
+	    (options->pin != NULL &&
+	     (!upload || strlen(options->pin) != KFSW_AUTHORITY_PIN_SIZE))) {
 		return -EINVAL;
 	}
 	return 0;

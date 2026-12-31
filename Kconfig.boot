@@ -20,7 +20,7 @@ config KFSW_GOLDEN_UPDATE
 	select PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY
 	help
 	  Stage through FWU lite, then explicitly replace Golden from confirmed
-	  flight only, with no pending swap and B041 activation authority.
+	  flight only, with no pending swap and the PIN of the node.
 	  Validate the P-256 signature with this image's MCUboot signing public
 	  key and Golden bounds/vector before erasing. This is non-atomic:
 	  a power cut can leave Golden invalid; MCUboot retains valid flight.

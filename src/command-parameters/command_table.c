@@ -162,7 +162,7 @@ static const struct kfsw_param_definition command_param_definitions[] = {
 		.type = KFSW_PARAM_U32,
 		.flags = KFSW_PARAM_FLAG_READ_ONLY,
 		.name = "cmd_auth_refused",
-		.description = "Ingress authority refusals since boot; wraps at 2^32",
+		.description = "Protected actions refused since boot; wraps at 2^32",
 		.value = &command_authority_refused,
 		.sample = sample_authority_refused,
 	},

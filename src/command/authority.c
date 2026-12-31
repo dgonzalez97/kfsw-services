@@ -1,5 +1,4 @@
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
@@ -12,101 +11,9 @@
 #include <kfsw/services/event.h>
 #endif
 
-#define POLICY_SIZE 160U
-#define POLICY_RULES 8U
-#define INTERFACE_SIZE 16U
-
 static atomic_t refusals;
-static const char *const policies[] = {
-	CONFIG_KFSW_AUTHORITY_IRREVERSIBLE,
-	"", /* Reboot is decided by the PIN alone. */
-	CONFIG_KFSW_AUTHORITY_ACTIVATION,
-	CONFIG_KFSW_AUTHORITY_TABLE,
-};
-BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_IRREVERSIBLE) <= POLICY_SIZE);
 /* CMake refuses a PIN that is not four digits, or is 0000. */
 BUILD_ASSERT(sizeof(CONFIG_KFSW_NODE_PIN) == KFSW_AUTHORITY_PIN_SIZE + 1U);
-BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_ACTIVATION) <= POLICY_SIZE);
-BUILD_ASSERT(sizeof(CONFIG_KFSW_AUTHORITY_TABLE) <= POLICY_SIZE);
-
-static bool rule_matches(char *rule, const struct kfsw_command_source *source, bool *valid)
-{
-	char *interface = strchr(rule, '@');
-	uint32_t node;
-
-	if (strcmp(rule, "shell") == 0) {
-		return source->shell && !source->via_csp && source->node == 0U;
-	}
-	if (interface == NULL || interface == rule || interface[1] == '\0' ||
-	    strlen(interface + 1) >= INTERFACE_SIZE) {
-		*valid = false;
-		return false;
-	}
-	*interface++ = '\0';
-	for (const char *c = interface; *c != '\0'; c++) {
-		if (*c == '@' || *c == ' ' || *c == '\t' || *c == '\n' || *c == '\r') {
-			*valid = false;
-			return false;
-		}
-	}
-	if (strcmp(rule, "ground") == 0) {
-		node = CONFIG_KFSW_AUTHORITY_GROUND_NODE;
-	} else if (strcmp(rule, "obc") == 0) {
-		node = CONFIG_KFSW_AUTHORITY_OBC_NODE;
-	} else {
-		char *end;
-		for (const char *c = rule; *c != '\0'; c++) {
-			if (*c < '0' || *c > '9') {
-				*valid = false;
-				return false;
-			}
-		}
-		unsigned long parsed = strtoul(rule, &end, 10);
-		if (*end != '\0' || parsed == 0U || parsed >= 16383U) {
-			*valid = false;
-			return false;
-		}
-		node = (uint32_t)parsed;
-	}
-	return source->via_csp && !source->shell && source->interface != NULL &&
-	       source->node == node && strcmp(source->interface, interface) == 0;
-}
-
-static bool allowed(enum kfsw_authority_class action, const struct kfsw_command_source *source)
-{
-	char policy[POLICY_SIZE];
-	char *rule;
-	bool match = false;
-	bool valid = true;
-	unsigned int count = 0U;
-
-	if ((unsigned int)action >= ARRAY_SIZE(policies) || source == NULL) {
-		return false;
-	}
-	strcpy(policy, policies[action]);
-	rule = policy;
-	while (*rule != '\0') {
-		char *next = strchr(rule, ',');
-		if (++count > POLICY_RULES) {
-			return false;
-		}
-		if (next != NULL) {
-			*next++ = '\0';
-			if (*next == '\0') {
-				return false;
-			}
-		}
-		match |= rule_matches(rule, source, &valid);
-		if (!valid) {
-			return false;
-		}
-		if (next == NULL) {
-			break;
-		}
-		rule = next;
-	}
-	return match;
-}
 
 static int refuse(enum kfsw_authority_class action, uint16_t command_id,
 		  const struct kfsw_command_source *source)
@@ -134,10 +41,13 @@ static int refuse(enum kfsw_authority_class action, uint16_t command_id,
 	return -EACCES;
 }
 
-int kfsw_authority_check(enum kfsw_authority_class action, uint16_t command_id,
-			 const struct kfsw_command_source *source)
+int kfsw_authority_check_shell(enum kfsw_authority_class action, uint16_t command_id,
+			       const struct kfsw_command_source *source)
 {
-	return allowed(action, source) ? 0 : refuse(action, command_id, source);
+	if (source != NULL && source->shell && !source->via_csp && source->node == 0U) {
+		return 0;
+	}
+	return refuse(action, command_id, source);
 }
 
 static bool pin_matches(const char *pin, size_t pin_size)
@@ -171,6 +81,7 @@ uint32_t kfsw_authority_refusals(void)
 	return (uint32_t)atomic_get(&refusals);
 }
 
+/* The request has no field for a PIN, so no sender may write the clock this way. */
 bool kfsw_authority_clock_write(uint16_t node, const char *interface, bool authenticated)
 {
 	const struct kfsw_command_source source = {
@@ -180,5 +91,6 @@ bool kfsw_authority_clock_write(uint16_t node, const char *interface, bool authe
 		.via_csp = true,
 	};
 
-	return kfsw_authority_check(KFSW_AUTHORITY_IRREVERSIBLE, 0U, &source) == 0;
+	(void)refuse(KFSW_AUTHORITY_IRREVERSIBLE, 0U, &source);
+	return false;
 }
