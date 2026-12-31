@@ -295,6 +295,7 @@ endif()
 if(CONFIG_KFSW_LIMITS)
     list(APPEND kfsw_services_sources
         src/limits/limits.c
+        src/limits/limits_commands.c
         src/limits-parameters/limits_table.c
     )
 endif()
