@@ -24,6 +24,10 @@ if(CONFIG_KFSW_STORAGE OR CONFIG_KFSW_PARAM_PERSISTENCE OR CONFIG_KFSW_HK_PERSIS
     list(APPEND kfsw_services_sources src/snapshot_file.c)
 endif()
 
+if(CONFIG_KFSW_STORAGE AND CONFIG_KFSW_COMMAND)
+    list(APPEND kfsw_services_sources src/storage_commands.c)
+endif()
+
 if(CONFIG_KFSW_PARAM)
     list(APPEND kfsw_services_sources src/boot-parameters/boot_table.c)
 endif()
