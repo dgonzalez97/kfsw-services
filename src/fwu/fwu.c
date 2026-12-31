@@ -12,6 +12,9 @@
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/util.h>
 
+#if CONFIG_KFSW_FWU_MCUBOOT && !CONFIG_KFSW_FWU_RECOVERY
+#include <bootutil/bootutil_public.h>
+#endif
 #if CONFIG_KFSW_FWU_MCUBOOT || CONFIG_KFSW_GOLDEN_UPDATE
 #include <zephyr/dfu/mcuboot.h>
 #endif
@@ -66,6 +69,13 @@ BUILD_ASSERT(IS_ENABLED(CONFIG_MCUBOOT_BOOTLOADER_MODE_FIRMWARE_UPDATER) &&
 #endif
 #endif
 
+#if CONFIG_KFSW_FWU_MCUBOOT && KFSW_FWU_PARTITION_PRESENT
+BUILD_ASSERT(DT_SAME_NODE(KFSW_FWU_PARTITION_NODE, DT_NODELABEL(slot1_partition)),
+	     "MCUboot must stage in its secondary slot");
+BUILD_ASSERT(!DT_SAME_NODE(KFSW_FWU_PARTITION_NODE, DT_CHOSEN(zephyr_code_partition)),
+	     "MCUboot cannot stage in the executing partition");
+#endif
+
 #if CONFIG_BOOTLOADER_MCUBOOT && CONFIG_KFSW_FWU_MCUBOOT &&                                        \
 	(CONFIG_KFSW_FWU_SLOT_OFFSET_SECTORS > 0)
 BUILD_ASSERT(IS_ENABLED(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET),
@@ -88,16 +98,57 @@ static uint32_t last_offset;
 static size_t last_size;
 #endif
 static unsigned int secondary_readers;
+#if CONFIG_KFSW_FWU_MCUBOOT && KFSW_FWU_PARTITION_PRESENT
+/* The request may succeed even when we cannot confirm the resulting trailer.
+ * Only the current owner can cancel it, after a fresh read of both slots.
+ */
+static bool test_requested;
+#endif
 static uint32_t generation;
 static struct kfsw_fwu_handle local_handle;
 static const struct kfsw_fwu_owner local_owner = {.kind = KFSW_FWU_OWNER_LOCAL};
 
-static bool secondary_needed_for_revert(void)
+/* Called under fwu_lock after ownership checks. Only begin and abort can
+ * replace a TEST scheduled by this session, including a failed erase retry.
+ */
+static bool secondary_writable(void)
 {
-#if CONFIG_KFSW_FWU_MCUBOOT
-	return mcuboot_swap_type() == BOOT_SWAP_TYPE_REVERT;
+	if (secondary_readers != 0U) {
+		return false;
+	}
+#if CONFIG_KFSW_FWU_MCUBOOT && !CONFIG_KFSW_FWU_RECOVERY && KFSW_FWU_PARTITION_PRESENT
+	struct boot_swap_state primary;
+	struct boot_swap_state secondary;
+
+	/* In Golden the active partition is not slot0. Read both trailers
+	 * directly: boot_swap_type treats an inaccessible secondary as empty.
+	 */
+	if (boot_read_swap_state_by_id(DT_FIXED_PARTITION_ID(DT_NODELABEL(slot0_partition)),
+				       &primary) != 0 ||
+	    boot_read_swap_state_by_id(KFSW_FWU_PARTITION_ID, &secondary) != 0) {
+		return false;
+	}
+	/* A factory image (or empty primary during Golden recovery) has no
+	 * trailer. A trial requires confirmation even when swap type is NONE.
+	 */
+	const bool initial = primary.magic == BOOT_MAGIC_UNSET &&
+			     primary.image_ok == BOOT_FLAG_UNSET &&
+			     primary.copy_done == BOOT_FLAG_UNSET;
+	const bool confirmed =
+		primary.magic == BOOT_MAGIC_GOOD && primary.image_ok == BOOT_FLAG_SET &&
+		(primary.copy_done == BOOT_FLAG_SET || primary.copy_done == BOOT_FLAG_UNSET);
+
+	if ((!initial && !confirmed) || secondary.copy_done != BOOT_FLAG_UNSET ||
+	    secondary.image_ok != BOOT_FLAG_UNSET) {
+		return false;
+	}
+	const int swap = mcuboot_swap_type();
+
+	return (swap == BOOT_SWAP_TYPE_NONE && secondary.magic == BOOT_MAGIC_UNSET) ||
+	       (swap == BOOT_SWAP_TYPE_TEST && secondary.magic == BOOT_MAGIC_GOOD &&
+		test_requested);
 #else
-	return false;
+	return true;
 #endif
 }
 
@@ -215,6 +266,10 @@ static int fwu_erase_slot(void)
 	result = flash_area_flatten(fwu_area, 0, KFSW_FWU_PARTITION_SIZE);
 	if (result == 0) {
 		fwu_state.committed = 0U;
+		fwu_state.swap_scheduled = false;
+#if CONFIG_KFSW_FWU_MCUBOOT
+		test_requested = false;
+#endif
 	}
 	flash_area_close(fwu_area);
 	fwu_area = NULL;
@@ -299,6 +354,10 @@ static int fwu_write_locked(uint32_t offset, const void *data, size_t size)
 		return -EFBIG;
 	}
 
+	/* Begin erased the slot under fwu_lock. While RECEIVING, no other FWU
+	 * session can acquire it, and the stream excludes the trailer. A reset
+	 * discards the session. Recheck before verification and activation.
+	 */
 	result = stream_flash_buffered_write(&fwu_stream, data, size, false);
 	fwu_state.committed = MIN(fwu_stream.bytes_written, fwu_state.total_size);
 	if (result != 0) {
@@ -384,6 +443,9 @@ static int fwu_verify_locked(void)
 	if (fwu_state.received != fwu_state.total_size) {
 		return -EAGAIN;
 	}
+	if (!secondary_writable()) {
+		return -EBUSY;
+	}
 
 	if (fwu_state.actual_crc32 != fwu_state.expected_crc32) {
 		kfsw_log_error("Firmware update rejected: crc32 %08x, expected %08x",
@@ -437,12 +499,12 @@ static int fwu_finish_locked(void)
 	if (fwu_state.state == KFSW_FWU_READY) {
 		return 0;
 	}
-	if ((secondary_readers != 0U) || secondary_needed_for_revert()) {
-		return -EBUSY;
-	}
 	result = fwu_verify_locked();
 	if (result != 0) {
 		return result;
+	}
+	if (!secondary_writable()) {
+		return -EBUSY;
 	}
 
 #if CONFIG_KFSW_FWU_MCUBOOT
@@ -453,9 +515,9 @@ static int fwu_finish_locked(void)
 		return result;
 	}
 
-	/* Check that the bootloader scheduled the swap; otherwise it boots the old image. */
+	test_requested = true;
 	if (mcuboot_swap_type() != BOOT_SWAP_TYPE_TEST) {
-		kfsw_log_error("Firmware update: no swap was scheduled");
+		kfsw_log_error("Firmware update: TEST request accepted, swap status unknown");
 		fwu_state.state = KFSW_FWU_FAILED;
 		fwu_state.failed++;
 		return -EIO;
@@ -486,7 +548,7 @@ static int fwu_finish_locked(void)
 
 static int fwu_abort_locked(void)
 {
-	if ((secondary_readers != 0U) || secondary_needed_for_revert()) {
+	if (!secondary_writable()) {
 		return -EBUSY;
 	}
 
@@ -582,7 +644,7 @@ static int fwu_session_begin_locked(const struct kfsw_fwu_owner *owner,
 	if (image->size > kfsw_fwu_max_image_size()) {
 		return -EFBIG;
 	}
-	if ((secondary_readers != 0U) || secondary_needed_for_revert()) {
+	if (!secondary_writable()) {
 		return -EBUSY;
 	}
 	if (generation == UINT32_MAX) {
@@ -603,7 +665,6 @@ static int fwu_session_begin_locked(const struct kfsw_fwu_owner *owner,
 	fwu_state.expected_crc32 = image->crc32;
 	fwu_state.received = 0U;
 	fwu_state.actual_crc32 = 0U;
-	fwu_state.swap_scheduled = false;
 	*handle = fwu_state.handle;
 	return fwu_begin_locked(image->size, image->crc32);
 }
@@ -728,7 +789,7 @@ int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
 			    mcuboot_swap_type() != BOOT_SWAP_TYPE_NONE)) {
 		result = -EBUSY;
 	}
-	if (result == 0 && (fwu_state.state != KFSW_FWU_VERIFIED || secondary_readers != 0U)) {
+	if (result == 0 && (fwu_state.state != KFSW_FWU_VERIFIED || !secondary_writable())) {
 		result = -EBUSY;
 	}
 	if (result == 0) {

@@ -154,6 +154,8 @@ static void pack_receipt(const struct kfsw_fwu_status *s, uint8_t *data)
 
 int kfsw_fwu_lite_receipt(const struct kfsw_fwu_lite_message *reply, struct kfsw_fwu_status *s)
 {
+	int descriptor_result;
+
 	if (reply == NULL || s == NULL || message_shape(reply) != 0 ||
 	    reply->direction != KFSW_FWU_LITE_REPLY || reply->data[0] > KFSW_FWU_GOLDEN_READY ||
 	    (reply->data[1] & ~7U) != 0U) {
@@ -166,10 +168,15 @@ int kfsw_fwu_lite_receipt(const struct kfsw_fwu_lite_message *reply, struct kfsw
 	s->received = sys_get_be32(reply->data + 2);
 	s->committed = sys_get_be32(reply->data + 6);
 	s->actual_crc32 = sys_get_be32(reply->data + 10);
-	/* An empty/error snapshot need not carry a valid lite descriptor. */
-	(void)kfsw_fwu_lite_unpack_image(reply->data + 14, KFSW_FWU_LITE_DESCRIPTOR_SIZE,
-					 &s->image);
+	descriptor_result = kfsw_fwu_lite_unpack_image(reply->data + 14,
+						       KFSW_FWU_LITE_DESCRIPTOR_SIZE, &s->image);
 	s->image.digest_present = (reply->data[1] & 4U) != 0U;
+	/* Errors may carry an empty snapshot. A successful abort retains the descriptor. */
+	if (reply->status == KFSW_FWU_LITE_STATUS_OK &&
+	    (descriptor_result != 0 || !s->image.digest_present || reply->transfer_id == 0U ||
+	     reply->generation == 0U)) {
+		return -EBADMSG;
+	}
 	s->total_size = s->image.size;
 	s->expected_crc32 = s->image.crc32;
 	s->handle.transfer_id = reply->transfer_id;
