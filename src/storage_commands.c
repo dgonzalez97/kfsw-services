@@ -112,6 +112,17 @@ static int command_storage_format(const struct kfsw_command_arg *args, size_t co
 }
 
 #if CONFIG_KFSW_PARAM_PERSISTENCE
+static int command_param_verify(const struct kfsw_command_arg *args, size_t count,
+				const struct kfsw_command_source *source,
+				struct kfsw_command_result *result)
+{
+	ARG_UNUSED(count);
+	ARG_UNUSED(source);
+
+	return report_outcome(result, kfsw_param_persist_verify(args[0].value.text),
+			      "snapshot=matches", "snapshot mismatch or unavailable");
+}
+
 static int command_param_clear(const struct kfsw_command_arg *args, size_t count,
 			       const struct kfsw_command_source *source,
 			       struct kfsw_command_result *result)
@@ -125,7 +136,7 @@ static int command_param_clear(const struct kfsw_command_arg *args, size_t count
 }
 #endif
 
-static const enum kfsw_command_type pin_args[] = {KFSW_COMMAND_TYPE_TEXT};
+static const enum kfsw_command_type text_arg[] = {KFSW_COMMAND_TYPE_TEXT};
 
 static const struct kfsw_command_definition storage_commands[] = {
 	{
@@ -136,7 +147,7 @@ static const struct kfsw_command_definition storage_commands[] = {
 			 KFSW_COMMAND_FLAG_PIN,
 		.authority = KFSW_AUTHORITY_IRREVERSIBLE,
 		.arg_count = 1U,
-		.arg_types = pin_args,
+		.arg_types = text_arg,
 		.handler = command_storage_format,
 	},
 #if CONFIG_KFSW_PARAM_PERSISTENCE
@@ -148,8 +159,16 @@ static const struct kfsw_command_definition storage_commands[] = {
 			 KFSW_COMMAND_FLAG_PIN,
 		.authority = KFSW_AUTHORITY_IRREVERSIBLE,
 		.arg_count = 1U,
-		.arg_types = pin_args,
+		.arg_types = text_arg,
 		.handler = command_param_clear,
+	},
+	{
+		.id = KFSW_COMMAND_ID_PARAM_VERIFY,
+		.name = "param_verify",
+		.help = "Check RAM against the saved parameter: param_verify <name>.",
+		.arg_count = 1U,
+		.arg_types = text_arg,
+		.handler = command_param_verify,
 	},
 #endif
 };

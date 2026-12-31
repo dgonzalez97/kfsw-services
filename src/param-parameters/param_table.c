@@ -137,8 +137,7 @@ static const struct kfsw_param_definition param_param_definitions[] = {
 		.name = "param_autosave",
 		.description = "Save accepted changes to snapshot-backed values",
 		.value = &param_autosave,
-		/* On by default: an accepted change to a persistent value writes the snapshot. */
-		.default_value = {.u8 = 1U},
+		.default_value = {.u8 = IS_ENABLED(CONFIG_KFSW_PARAM_AUTOSAVE_DEFAULT)},
 		.validate = validate_autosave,
 	},
 #if CONFIG_KFSW_PARAM_PERSISTENCE

@@ -301,7 +301,13 @@ int kfsw_scrub_learn(enum kfsw_scrub_region region)
 	/* A reference held only in RAM is relearned at every boot, and a
 	 * reference that is always fresh can never report a mismatch.
 	 */
-	result = kfsw_param_persist_save();
+	static const char *const reference_names[KFSW_SCRUB_REGIONS] = {
+		[KFSW_SCRUB_SLOT0] = "slot0_reference",
+		[KFSW_SCRUB_SLOT1] = "slot1_reference",
+		[KFSW_SCRUB_GOLDEN] = "golden_reference",
+	};
+
+	result = kfsw_param_persist_save_one(reference_names[region]);
 	if (result != 0) {
 		kfsw_log_error("Scrub: could not persist the %s reference (%d)",
 			       regions[region].name, result);

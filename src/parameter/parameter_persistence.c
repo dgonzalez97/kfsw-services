@@ -30,7 +30,6 @@
 #define KFSW_PARAM_PERSIST_CRC_OFFSET 16U
 #define KFSW_PARAM_PERSIST_ENTRY_HEADER_SIZE 4U
 #define KFSW_PARAM_PERSIST_MAX_NAME_SIZE KFSW_PARAM_NAME_MAX
-#define KFSW_PARAM_PERSIST_MAX_VALUE_SIZE KFSW_PARAM_STRING_MAX
 
 struct persist_entry {
 	const uint8_t *name;
@@ -46,6 +45,12 @@ BUILD_ASSERT(KFSW_PARAM_PERSIST_MAX_BYTES > KFSW_PARAM_PERSIST_HEADER_SIZE,
 	     "the budget has to leave room for the header before any value fits");
 
 static uint8_t snapshot[KFSW_PARAM_PERSIST_MAX_BYTES];
+static struct kfsw_param_selection restored;
+
+static size_t registry_index(const struct kfsw_param_entry *entry)
+{
+	return (size_t)(entry - kfsw_param_entry_at(0U));
+}
 
 /* Sampled under the table lock. Taking the persistence lock here would
  * reverse the save path's lock order. */
@@ -61,13 +66,12 @@ static size_t bounded_string_length(const char *text, size_t maximum)
 	return length;
 }
 
-static int build_snapshot(size_t *snapshot_size)
+static int build_snapshot(size_t *snapshot_size, uint16_t entry_count,
+			  const struct kfsw_param_selection *selection)
 {
-	size_t offset = KFSW_PARAM_PERSIST_HEADER_SIZE;
-	uint16_t entry_count = 0U;
+	size_t offset = *snapshot_size;
 	int result = 0;
 
-	memset(snapshot, 0, sizeof(snapshot));
 	kfsw_param_table_lock();
 	for (size_t index = 0U; index < kfsw_param_entry_count(); index++) {
 		const struct kfsw_param_entry *entry = kfsw_param_entry_at(index);
@@ -77,7 +81,8 @@ static int build_snapshot(size_t *snapshot_size)
 		uint8_t type;
 
 		/* Read-only values can still be saved, like the boot counter. */
-		if ((entry->info.node != 0U) || !kfsw_param_uses_snapshot(entry->info.flags)) {
+		if ((entry->info.node != 0U) || !kfsw_param_uses_snapshot(entry->info.flags) ||
+		    (selection != NULL && !kfsw_param_selected(selection, index))) {
 			continue;
 		}
 
@@ -138,7 +143,6 @@ static int build_snapshot(size_t *snapshot_size)
 	sys_put_be32(0U, &snapshot[KFSW_PARAM_PERSIST_CRC_OFFSET]);
 	sys_put_be32(crc32_ieee(snapshot, offset), &snapshot[KFSW_PARAM_PERSIST_CRC_OFFSET]);
 	*snapshot_size = offset;
-	atomic_set(&snapshot_bytes, (atomic_val_t)offset);
 	return 0;
 }
 
@@ -195,8 +199,8 @@ static int next_entry(const uint8_t *data, size_t size, size_t *offset, struct p
 	*offset += KFSW_PARAM_PERSIST_ENTRY_HEADER_SIZE;
 	entry_size = (size_t)entry->name_size + entry->value_size;
 	if ((entry->name_size == 0U) || (entry->name_size > KFSW_PARAM_PERSIST_MAX_NAME_SIZE) ||
-	    (entry->value_size == 0U) || (entry->value_size > KFSW_PARAM_PERSIST_MAX_VALUE_SIZE) ||
-	    (*offset + entry_size > size)) {
+	    (entry->value_size == 0U) || (*offset + entry_size > size) ||
+	    memchr(&data[*offset], '\0', entry->name_size) != NULL) {
 		return -EBADMSG;
 	}
 
@@ -204,6 +208,35 @@ static int next_entry(const uint8_t *data, size_t size, size_t *offset, struct p
 	entry->value = &data[*offset + entry->name_size];
 	*offset += entry_size;
 	return 0;
+}
+
+static const struct kfsw_param_entry *lookup(const struct persist_entry *entry)
+{
+	char name[KFSW_PARAM_PERSIST_MAX_NAME_SIZE + 1U];
+
+	memcpy(name, entry->name, entry->name_size);
+	name[entry->name_size] = '\0';
+	return kfsw_param_find_name(name);
+}
+
+/* Bound the duplicate check by the 64-entry file limit. Check raw names too,
+ * even when a newer image no longer owns them. */
+static bool duplicate_name(const struct persist_entry *entry, size_t start)
+{
+	size_t offset = KFSW_PARAM_PERSIST_HEADER_SIZE;
+
+	while (offset < start) {
+		uint8_t length = snapshot[offset];
+		uint16_t bytes = sys_get_be16(&snapshot[offset + 2U]);
+
+		offset += KFSW_PARAM_PERSIST_ENTRY_HEADER_SIZE;
+		if (length == entry->name_size &&
+		    memcmp(entry->name, snapshot + offset, length) == 0) {
+			return true;
+		}
+		offset += length + bytes;
+	}
+	return false;
 }
 
 static int validate_snapshot(size_t size, uint16_t *entry_count)
@@ -241,15 +274,78 @@ static int validate_snapshot(size_t size, uint16_t *entry_count)
 		return -EBADMSG;
 	}
 
+	struct kfsw_param_selection seen = {0};
+
 	for (uint16_t index = 0U; index < *entry_count; index++) {
 		struct persist_entry entry;
+		size_t start = offset;
 		int result = next_entry(snapshot, size, &offset, &entry);
 
-		if (result != 0) {
-			return result;
+		if (result != 0 || duplicate_name(&entry, start)) {
+			return -EBADMSG;
+		}
+		const struct kfsw_param_entry *param = lookup(&entry);
+
+		if (param != NULL) {
+			size_t slot = registry_index(param);
+
+			if (kfsw_param_selected(&seen, slot)) {
+				return -EBADMSG;
+			}
+			kfsw_param_select(&seen, slot);
 		}
 	}
 	return (offset == size) ? 0 : -EBADMSG;
+}
+
+/* The registry is immutable after initialization. The persistence mutex
+ * protects the shared buffer and serializes all file operations. */
+static int read_snapshot(size_t *size, uint16_t *count)
+{
+	int result = kfsw_snapshot_read(KFSW_PARAM_PERSIST_PATH, snapshot, sizeof(snapshot), size);
+
+	if (result == -EFBIG || result == -EISDIR) {
+		return -EMSGSIZE;
+	}
+	return result == 0 ? validate_snapshot(*size, count) : result;
+}
+
+/* Compact the existing file in place, retaining even unknown entries. */
+static int retain_others(const struct kfsw_param_selection *selection, size_t *size,
+			 uint16_t *count)
+{
+	size_t offset = KFSW_PARAM_PERSIST_HEADER_SIZE;
+	size_t retained = offset;
+	uint16_t kept = 0U;
+	int result = read_snapshot(size, count);
+
+	if (result == -ENOENT) {
+		*size = offset;
+		*count = 0U;
+		return 0;
+	}
+	if (result != 0) {
+		return result;
+	}
+	for (uint16_t i = 0U; i < *count; i++) {
+		struct persist_entry entry;
+		size_t start = offset;
+
+		result = next_entry(snapshot, *size, &offset, &entry);
+		if (result != 0) {
+			return result;
+		}
+		const struct kfsw_param_entry *param = lookup(&entry);
+
+		if (param == NULL || !kfsw_param_selected(selection, registry_index(param))) {
+			memmove(snapshot + retained, snapshot + start, offset - start);
+			retained += offset - start;
+			kept++;
+		}
+	}
+	*size = retained;
+	*count = kept;
+	return 0;
 }
 
 static bool entry_matches(const struct kfsw_param_entry *param_entry,
@@ -275,28 +371,27 @@ static int walk_snapshot(size_t size, uint16_t entry_count, bool apply)
 	for (uint16_t index = 0U; index < entry_count; index++) {
 		struct persist_entry entry;
 		const struct kfsw_param_entry *param_entry;
-		char name[KFSW_PARAM_PERSIST_MAX_NAME_SIZE + 1U];
 		int result = next_entry(snapshot, size, &offset, &entry);
 
 		if (result != 0) {
 			return result;
 		}
-		memcpy(name, entry.name, entry.name_size);
-		name[entry.name_size] = '\0';
-		param_entry = kfsw_param_find_name(name);
+		param_entry = lookup(&entry);
 		if ((param_entry == NULL) || !kfsw_param_uses_snapshot(param_entry->info.flags)) {
-			kfsw_log_warning("Ignoring '%s' from the snapshot", name);
+			kfsw_log_warning("Ignoring unknown or owner-managed snapshot entry");
 			continue;
 		}
 		if (!entry_matches(param_entry, &entry)) {
-			kfsw_log_warning("Ignoring incompatible persistent parameter '%s'", name);
+			kfsw_log_warning("Ignoring incompatible persistent parameter '%s'",
+					 param_entry->info.name);
 			continue;
 		}
 		struct kfsw_param_value value;
 
 		if (kfsw_param_wire_decode(param_entry, entry.type, entry.value, entry.value_size,
 					   &value) != 0) {
-			kfsw_log_warning("Ignoring invalid persistent parameter '%s'", name);
+			kfsw_log_warning("Ignoring invalid persistent parameter '%s'",
+					 param_entry->info.name);
 			continue;
 		}
 		if (apply) {
@@ -304,6 +399,7 @@ static int walk_snapshot(size_t size, uint16_t entry_count, bool apply)
 			if (result != 0) {
 				return result;
 			}
+			kfsw_param_select(&restored, registry_index(param_entry));
 		}
 	}
 	return 0;
@@ -322,9 +418,10 @@ static int apply_snapshot(size_t size, uint16_t entry_count)
 	return result;
 }
 
-static int persist_save(void)
+static int persist_save(const struct kfsw_param_selection *selection)
 {
-	size_t snapshot_size;
+	size_t snapshot_size = KFSW_PARAM_PERSIST_HEADER_SIZE;
+	uint16_t count = 0U;
 	int result;
 
 	if (!kfsw_param_is_initialized() || !kfsw_storage_is_ready()) {
@@ -332,7 +429,13 @@ static int persist_save(void)
 	}
 
 	k_mutex_lock(&kfsw_param_persist_lock, K_FOREVER);
-	result = build_snapshot(&snapshot_size);
+	if (selection != NULL) {
+		result = retain_others(selection, &snapshot_size, &count);
+		if (result != 0) {
+			goto out;
+		}
+	}
+	result = build_snapshot(&snapshot_size, count, selection);
 	if (result != 0) {
 		goto out;
 	}
@@ -347,6 +450,9 @@ static int persist_save(void)
 	}
 	result = kfsw_snapshot_write(KFSW_PARAM_PERSIST_PATH, KFSW_PARAM_PERSIST_TEMP_PATH,
 				     snapshot, snapshot_size);
+	if (result == 0) {
+		atomic_set(&snapshot_bytes, (atomic_val_t)snapshot_size);
+	}
 
 out:
 	k_mutex_unlock(&kfsw_param_persist_lock);
@@ -364,20 +470,83 @@ static int persist_load(void)
 	}
 
 	k_mutex_lock(&kfsw_param_persist_lock, K_FOREVER);
+	memset(&restored, 0, sizeof(restored));
 	(void)fs_unlink(KFSW_PARAM_PERSIST_TEMP_PATH);
-	result = kfsw_snapshot_read(KFSW_PARAM_PERSIST_PATH, snapshot, sizeof(snapshot), &size);
-	if ((result == -EFBIG) || (result == -EISDIR)) {
-		result = -EMSGSIZE;
-	}
-	if (result == 0) {
-		result = validate_snapshot(size, &entry_count);
-	}
+	result = read_snapshot(&size, &entry_count);
 	if (result == 0) {
 		result = apply_snapshot(size, entry_count);
 	}
 	if (result == 0) {
 		/* Also recorded on load, so the size is known right after boot. */
 		atomic_set(&snapshot_bytes, (atomic_val_t)size);
+	}
+	k_mutex_unlock(&kfsw_param_persist_lock);
+	return result;
+}
+
+bool kfsw_param_persist_restored(const char *name)
+{
+	if (!kfsw_param_is_initialized() || name == NULL) {
+		return false;
+	}
+	const struct kfsw_param_entry *entry = kfsw_param_find_name(name);
+
+	k_mutex_lock(&kfsw_param_persist_lock, K_FOREVER);
+	bool found = entry != NULL && kfsw_param_selected(&restored, registry_index(entry));
+
+	k_mutex_unlock(&kfsw_param_persist_lock);
+	return found;
+}
+
+static int compare_entry(const struct kfsw_param_entry *param, const struct persist_entry *entry)
+{
+	uint8_t value[KFSW_PARAM_WIRE_MAX_VALUE_SIZE];
+	uint16_t size;
+
+	if (!entry_matches(param, entry)) {
+		return -ESTALE;
+	}
+	kfsw_param_table_lock();
+	int result = kfsw_param_wire_encode(param, value, sizeof(value), &size);
+	kfsw_param_table_unlock();
+	if (result != 0) {
+		return result;
+	}
+	return size == entry->value_size && memcmp(value, entry->value, size) == 0 ? 0 : -ESTALE;
+}
+
+int kfsw_param_persist_verify(const char *name)
+{
+	size_t size;
+	size_t offset = KFSW_PARAM_PERSIST_HEADER_SIZE;
+	uint16_t count;
+
+	if (!kfsw_param_is_initialized() || !kfsw_storage_is_ready()) {
+		return -EACCES;
+	}
+	const struct kfsw_param_entry *param = name != NULL ? kfsw_param_find_name(name) : NULL;
+
+	if (param == NULL || !kfsw_param_uses_snapshot(param->info.flags)) {
+		return -ENOENT;
+	}
+	k_mutex_lock(&kfsw_param_persist_lock, K_FOREVER);
+	int result = read_snapshot(&size, &count);
+
+	if (result == 0) {
+		result = -ENOENT;
+		for (uint16_t i = 0U; i < count; i++) {
+			struct persist_entry entry;
+			int status = next_entry(snapshot, size, &offset, &entry);
+
+			if (status != 0) {
+				result = status;
+				break;
+			}
+			if (lookup(&entry) == param) {
+				result = compare_entry(param, &entry);
+				break;
+			}
+		}
 	}
 	k_mutex_unlock(&kfsw_param_persist_lock);
 	return result;
@@ -412,9 +581,9 @@ int kfsw_param_persist_clear(void)
  * node would report a persistent parameter as set and lose it at the next
  * reset, with nothing said anywhere.
  */
-int kfsw_param_persist_save(void)
+int kfsw_param_persist_selected(const struct kfsw_param_selection *selection)
 {
-	int result = persist_save();
+	int result = persist_save(selection);
 
 	if (result == 0) {
 		/* Only the writer that crosses the threshold emits the warning. */
@@ -433,6 +602,27 @@ int kfsw_param_persist_save(void)
 				 result);
 	}
 	return result;
+}
+
+int kfsw_param_persist_save(void)
+{
+	return kfsw_param_persist_selected(NULL);
+}
+
+int kfsw_param_persist_save_one(const char *name)
+{
+	struct kfsw_param_selection selection = {0};
+
+	if (!kfsw_param_is_initialized()) {
+		return -EACCES;
+	}
+	const struct kfsw_param_entry *entry = name != NULL ? kfsw_param_find_name(name) : NULL;
+
+	if (entry == NULL || !kfsw_param_uses_snapshot(entry->info.flags)) {
+		return -ENOENT;
+	}
+	kfsw_param_select(&selection, registry_index(entry));
+	return kfsw_param_persist_selected(&selection);
 }
 
 int kfsw_param_persist_table_count(uint8_t table, uint16_t *count)

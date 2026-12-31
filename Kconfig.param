@@ -44,6 +44,14 @@ config KFSW_PARAM_MAX_TABLES
 	  first table past this limit, and the node starts without parameters,
 	  so the default holds every table K-FSW has.
 
+config KFSW_PARAM_AUTOSAVE_DEFAULT
+	bool "Automatically save changes to persistent parameters"
+	default y
+	help
+	  Initial value of param_autosave. With persistence enabled, save the
+	  values changed by each request. Turn this off for manual snapshot
+	  saves. A saved param_autosave setting takes precedence at startup.
+
 config KFSW_PARAM_PERSIST_SAVE_WARN
 	int "Snapshots in one boot before the log says so"
 	depends on KFSW_PARAM_PERSISTENCE

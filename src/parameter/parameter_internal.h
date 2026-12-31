@@ -29,6 +29,24 @@ struct kfsw_param_entry {
 	const struct kfsw_param_definition *definition;
 };
 
+/* Registry indexes stay fixed after initialization. One bit per local value. */
+struct kfsw_param_selection {
+	uint8_t bits[(KFSW_PARAM_MAX_DEFINITIONS + 7U) / 8U];
+};
+
+static inline void kfsw_param_select(struct kfsw_param_selection *selection, size_t index)
+{
+	selection->bits[index / 8U] |= (uint8_t)(1U << (index % 8U));
+}
+
+static inline bool kfsw_param_selected(const struct kfsw_param_selection *selection, size_t index)
+{
+	return (selection->bits[index / 8U] & (1U << (index % 8U))) != 0U;
+}
+
+bool kfsw_param_take_changes(struct kfsw_param_selection *selection);
+int kfsw_param_persist_selected(const struct kfsw_param_selection *selection);
+
 static inline bool kfsw_param_uses_snapshot(uint32_t flags)
 {
 	return ((flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) &&
