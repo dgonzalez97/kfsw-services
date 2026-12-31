@@ -194,11 +194,10 @@ int kfsw_hk_store_configure(uint8_t report, uint32_t interval_ms, uint32_t perio
 	stores[report].open = true;
 
 	if (interval_ms < CONFIG_KFSW_HK_STORE_ADVISED_MS) {
-		uint32_t per_day = (uint32_t)(86400000UL / interval_ms);
-
 		kfsw_log_warning("HK: report %u stores every %u ms, about %u writes a day "
 				 "against this partition's %u erase budget",
-				 report, interval_ms, per_day, KFSW_HK_STORE_ERASE_BUDGET);
+				 report, interval_ms, (unsigned int)(86400000UL / interval_ms),
+				 KFSW_HK_STORE_ERASE_BUDGET);
 	}
 	kfsw_log_info("HK: report %u stores every %u ms, %u samples a write", report, interval_ms,
 		      stores[report].every_n);
