@@ -207,10 +207,24 @@ struct kfsw_command_info {
 typedef bool (*kfsw_command_visitor_t)(const struct kfsw_command_info *info, void *context);
 
 /**
- * Aggregate the supplied definition sets and freeze the registry.
+ * @brief Validate and publish the command registry once per boot.
  *
- * Rejects duplicate identifiers, duplicate names, missing handlers, and
- * argument counts above KFSW_COMMAND_MAX_ARGS.
+ * A failed build leaves the registry unavailable and may be retried. Once
+ * published, the registry cannot be changed. The caller owns the definitions
+ * and must keep them, their strings and argument types valid and unchanged
+ * for the rest of the boot. The set descriptors are only needed during this call.
+ *
+ * @param sets Array of definition sets, or NULL if @p set_count is zero.
+ * @param set_count Number of sets. Zero publishes an empty registry.
+ * @retval 0 Published all commands.
+ * @retval -EBUSY Another caller was building the registry.
+ * @retval -EALREADY The registry is already published.
+ * @retval -EINVAL Invalid set, name, handler, argument types or PIN definition.
+ * @retval -E2BIG A command exceeds KFSW_COMMAND_MAX_ARGS.
+ * @retval -ENAMETOOLONG A name does not fit in KFSW_COMMAND_MAX_TEXT_SIZE
+ *         including the terminator.
+ * @retval -EEXIST Duplicate identifier or name.
+ * @retval -ENOSPC More commands than CONFIG_KFSW_COMMAND_MAX_COMMANDS.
  */
 int kfsw_command_init(const struct kfsw_command_definition_set *const *sets, size_t set_count);
 

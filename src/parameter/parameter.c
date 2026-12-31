@@ -1,5 +1,4 @@
 #include <errno.h>
-#include <stdlib.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -57,44 +56,13 @@ static bool names_clash(const struct kfsw_param_entry *entry,
 	       same_name(former, definition->former_name);
 }
 
-static size_t scalar_size(enum kfsw_param_type type)
-{
-	switch (type) {
-	case KFSW_PARAM_U8:
-	case KFSW_PARAM_I8:
-	case KFSW_PARAM_X8:
-		return sizeof(uint8_t);
-	case KFSW_PARAM_U16:
-	case KFSW_PARAM_I16:
-	case KFSW_PARAM_X16:
-		return sizeof(uint16_t);
-	case KFSW_PARAM_U32:
-	case KFSW_PARAM_I32:
-	case KFSW_PARAM_X32:
-		return sizeof(uint32_t);
-	case KFSW_PARAM_U64:
-	case KFSW_PARAM_I64:
-	case KFSW_PARAM_X64:
-		return sizeof(uint64_t);
-	case KFSW_PARAM_FLOAT:
-		return sizeof(float);
-	case KFSW_PARAM_DOUBLE:
-		return sizeof(double);
-	case KFSW_PARAM_STRING:
-	case KFSW_PARAM_DATA:
-	case KFSW_PARAM_INVALID:
-	default:
-		return 0U;
-	}
-}
-
 /* A scalar's width comes from its type; a string's from its declared capacity. */
 static size_t entry_capacity(const struct kfsw_param_entry *entry)
 {
 	if ((entry->info.type == KFSW_PARAM_STRING) || (entry->info.type == KFSW_PARAM_DATA)) {
 		return entry->info.array_size;
 	}
-	return scalar_size(entry->info.type);
+	return kfsw_param_scalar_size(entry->info.type);
 }
 
 /* Bounded copy that always terminates. */
@@ -110,148 +78,6 @@ static size_t copy_text(char *destination, size_t destination_size, const char *
 	}
 	destination[length] = '\0';
 	return length;
-}
-
-int kfsw_param_parse_text(const char *text, struct kfsw_param_value *value)
-{
-	char *end = NULL;
-	unsigned long long unsigned_value = 0U;
-	long long signed_value = 0;
-
-	errno = 0;
-	switch (value->type) {
-	case KFSW_PARAM_U8:
-	case KFSW_PARAM_U16:
-	case KFSW_PARAM_U32:
-	case KFSW_PARAM_U64:
-	case KFSW_PARAM_X8:
-	case KFSW_PARAM_X16:
-	case KFSW_PARAM_X32:
-	case KFSW_PARAM_X64:
-		if (text[0] == '-') {
-			return -ERANGE;
-		}
-		unsigned_value = strtoull(text, &end, 0);
-		if ((errno == ERANGE) || (end == text) || (*end != '\0')) {
-			return -EINVAL;
-		}
-		break;
-	case KFSW_PARAM_I8:
-	case KFSW_PARAM_I16:
-	case KFSW_PARAM_I32:
-	case KFSW_PARAM_I64:
-		signed_value = strtoll(text, &end, 0);
-		if ((errno == ERANGE) || (end == text) || (*end != '\0')) {
-			return -EINVAL;
-		}
-		break;
-#if CONFIG_KFSW_PARAM_FLOAT
-	case KFSW_PARAM_FLOAT:
-		value->scalar.f32 = strtof(text, &end);
-		return ((errno == 0) && (end != text) && (*end == '\0')) ? 0 : -EINVAL;
-	case KFSW_PARAM_DOUBLE:
-		value->scalar.f64 = strtod(text, &end);
-		return ((errno == 0) && (end != text) && (*end == '\0')) ? 0 : -EINVAL;
-#endif
-	case KFSW_PARAM_STRING: {
-		size_t length = 0U;
-
-		while ((length + 1U < sizeof(value->text)) && (text[length] != '\0')) {
-			value->text[length] = text[length];
-			length++;
-		}
-		if (text[length] != '\0') {
-			return -EMSGSIZE;
-		}
-		value->text[length] = '\0';
-		value->size = length + 1U;
-		return 0;
-	}
-	case KFSW_PARAM_DATA: {
-		/* Comma-separated, with the declared number of elements. */
-		const char *cursor = text;
-		size_t count = 0U;
-
-		while ((*cursor != '\0') && (count < sizeof(value->bytes))) {
-			unsigned long element;
-
-			errno = 0;
-			element = strtoul(cursor, &end, 0);
-			if ((errno == ERANGE) || (end == cursor) || (element > UINT8_MAX)) {
-				return -EINVAL;
-			}
-			value->bytes[count] = (uint8_t)element;
-			count++;
-			cursor = end;
-			if (*cursor == ',') {
-				cursor++;
-			} else if (*cursor != '\0') {
-				return -EINVAL;
-			}
-		}
-		if (count == 0U) {
-			return -EINVAL;
-		}
-		value->size = count;
-		return 0;
-	}
-	case KFSW_PARAM_INVALID:
-	default:
-		return -ENOTSUP;
-	}
-
-	switch (value->type) {
-	case KFSW_PARAM_U8:
-	case KFSW_PARAM_X8:
-		if (unsigned_value > UINT8_MAX) {
-			return -ERANGE;
-		}
-		value->scalar.u8 = (uint8_t)unsigned_value;
-		break;
-	case KFSW_PARAM_U16:
-	case KFSW_PARAM_X16:
-		if (unsigned_value > UINT16_MAX) {
-			return -ERANGE;
-		}
-		value->scalar.u16 = (uint16_t)unsigned_value;
-		break;
-	case KFSW_PARAM_U32:
-	case KFSW_PARAM_X32:
-		if (unsigned_value > UINT32_MAX) {
-			return -ERANGE;
-		}
-		value->scalar.u32 = (uint32_t)unsigned_value;
-		break;
-	case KFSW_PARAM_U64:
-	case KFSW_PARAM_X64:
-		value->scalar.u64 = (uint64_t)unsigned_value;
-		break;
-	case KFSW_PARAM_I8:
-		if ((signed_value < INT8_MIN) || (signed_value > INT8_MAX)) {
-			return -ERANGE;
-		}
-		value->scalar.i8 = (int8_t)signed_value;
-		break;
-	case KFSW_PARAM_I16:
-		if ((signed_value < INT16_MIN) || (signed_value > INT16_MAX)) {
-			return -ERANGE;
-		}
-		value->scalar.i16 = (int16_t)signed_value;
-		break;
-	case KFSW_PARAM_I32:
-		if ((signed_value < INT32_MIN) || (signed_value > INT32_MAX)) {
-			return -ERANGE;
-		}
-		value->scalar.i32 = (int32_t)signed_value;
-		break;
-	case KFSW_PARAM_I64:
-		value->scalar.i64 = (int64_t)signed_value;
-		break;
-	default:
-		return -EINVAL;
-	}
-
-	return 0;
 }
 
 void kfsw_param_table_lock(void)
@@ -385,54 +211,34 @@ int kfsw_param_read_stored_entry(const struct kfsw_param_entry *entry,
 int kfsw_param_validate_entry(const struct kfsw_param_entry *entry,
 			      const struct kfsw_param_value *value)
 {
-	size_t size;
+	int result;
 
 	if ((entry == NULL) || (value == NULL)) {
 		return -EINVAL;
 	}
-	size = entry_capacity(entry);
-	if (size == 0U) {
-		return -ENOTSUP;
+	result = kfsw_param_check_size(entry->info.type, entry->info.array_size, value);
+	if (result != 0) {
+		return result;
 	}
-	if (value->type != entry->info.type) {
-		return -EMSGSIZE;
-	}
+
+	const struct kfsw_param_definition *definition = entry->definition;
 
 	if (entry->info.type == KFSW_PARAM_STRING) {
-		/* size includes the terminator. */
-		if ((value->size == 0U) || (value->size > size)) {
-			return -EMSGSIZE;
-		}
-		if (entry->definition->validate_text != NULL) {
-			return entry->definition->validate_text(value->text);
-		}
-		return 0;
+		return definition->validate_text != NULL ? definition->validate_text(value->text)
+							 : 0;
 	}
-
 	if (entry->info.type == KFSW_PARAM_DATA) {
-		/* Arrays are written whole. */
-		if (value->size != size) {
-			return -EMSGSIZE;
-		}
-		if (entry->definition->validate_data != NULL) {
-			return entry->definition->validate_data(value->bytes, value->size);
-		}
-		return 0;
+		return definition->validate_data != NULL
+			       ? definition->validate_data(value->bytes, value->size)
+			       : 0;
 	}
-
-	if (value->size != size) {
-		return -EMSGSIZE;
-	}
-	if (entry->definition->validate != NULL) {
-		return entry->definition->validate(&value->scalar);
-	}
-	return 0;
+	return definition->validate != NULL ? definition->validate(&value->scalar) : 0;
 }
 
 int kfsw_param_write_entry(const struct kfsw_param_entry *entry,
 			   const union kfsw_param_scalar *value)
 {
-	const size_t size = scalar_size(entry->info.type);
+	const size_t size = kfsw_param_scalar_size(entry->info.type);
 
 	if (initialized && (entry->definition->apply != NULL)) {
 		int result = entry->definition->apply(value);
@@ -514,7 +320,7 @@ static void notify_changed(const struct kfsw_param_entry *entry,
 	}
 }
 
-/* Set under the table lock by a remote acceptance, taken after the lock is released. */
+/* Accumulate accepted writes until the end of one remote request under the table lock. */
 static atomic_t persistent_accepted;
 
 void kfsw_param_value_accepted(uint16_t id)
@@ -524,7 +330,7 @@ void kfsw_param_value_accepted(uint16_t id)
 
 	if (entry != NULL && kfsw_param_read_stored_entry(entry, &value) == 0) {
 		notify_changed(entry, &value);
-		if ((entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) {
+		if (kfsw_param_uses_snapshot(entry->info.flags)) {
 			atomic_set(&persistent_accepted, 1);
 		}
 	}
@@ -597,10 +403,8 @@ static int add_table(const struct kfsw_param_definition_set *set)
 static int add_definition(const struct kfsw_param_definition_set *set,
 			  const struct kfsw_param_definition *definition)
 {
-	struct kfsw_param_value default_value;
 	struct kfsw_param_table_info *table;
 	size_t insert_at = parameter_count;
-	size_t size;
 	uint16_t wire_id;
 	uint32_t flags;
 
@@ -620,9 +424,7 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 	 * fail half way through a restore. Owner-store parameters are exempt:
 	 * the restore skips them, because their owner keeps them elsewhere.
 	 */
-	if ((definition->apply != NULL) &&
-	    ((definition->flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) &&
-	    ((definition->flags & KFSW_PARAM_FLAG_OWNER_STORE) == 0U)) {
+	if ((definition->apply != NULL) && kfsw_param_uses_snapshot(definition->flags)) {
 		kfsw_log_error("PARAM: %s is persistent and has an apply callback",
 			       definition->name);
 		return -EINVAL;
@@ -636,14 +438,12 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 				       definition->capacity);
 			return -EINVAL;
 		}
-		size = definition->capacity;
 	} else if (definition->type == KFSW_PARAM_STRING) {
 		if ((definition->capacity < 2U) || (definition->capacity > KFSW_PARAM_STRING_MAX)) {
 			kfsw_log_error("PARAM: %s declares a capacity of %u", definition->name,
 				       definition->capacity);
 			return -EINVAL;
 		}
-		size = definition->capacity;
 	} else {
 #if !CONFIG_KFSW_PARAM_FLOAT
 		if ((definition->type == KFSW_PARAM_FLOAT) ||
@@ -652,8 +452,7 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 			return -ENOTSUP;
 		}
 #endif
-		size = scalar_size(definition->type);
-		if (size == 0U) {
+		if (kfsw_param_scalar_size(definition->type) == 0U) {
 			return -EINVAL;
 		}
 	}
@@ -697,23 +496,18 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 		const char *text =
 			(definition->default_text != NULL) ? definition->default_text : "";
 
-		if (copy_text(default_value.text, sizeof(default_value.text), text,
-			      sizeof(default_value.text) - 1U) >= definition->capacity) {
+		if (memchr(text, '\0', definition->capacity) == NULL) {
 			kfsw_log_error("PARAM: the default for %s does not fit its capacity",
 				       definition->name);
 			return -ERANGE;
 		}
-		if ((definition->validate_text != NULL) &&
-		    (definition->validate_text(default_value.text) != 0)) {
+		if ((definition->validate_text != NULL) && (definition->validate_text(text) != 0)) {
 			kfsw_log_error("PARAM: %s refuses its own default", definition->name);
 			return -ERANGE;
 		}
 	} else {
-		default_value.type = definition->type;
-		default_value.size = size;
-		default_value.scalar = definition->default_value;
 		if ((definition->validate != NULL) &&
-		    (definition->validate(&default_value.scalar) != 0)) {
+		    (definition->validate(&definition->default_value) != 0)) {
 			kfsw_log_error("PARAM: %s refuses its own default", definition->name);
 			return -ERANGE;
 		}
@@ -768,6 +562,15 @@ static int add_definition(const struct kfsw_param_definition_set *set,
 			},
 		.definition = definition,
 	};
+	if (IS_ENABLED(CONFIG_KFSW_PARAM_PERSISTENCE) && kfsw_param_uses_snapshot(flags)) {
+		uint8_t type;
+		uint16_t size;
+
+		if (kfsw_param_wire_type_of(&parameter_table[insert_at], &type, &size) != 0) {
+			kfsw_log_error("PARAM: snapshot cannot store %s", definition->name);
+			return -ENOTSUP;
+		}
+	}
 	parameter_count++;
 	table->count++;
 	return 0;
@@ -905,15 +708,18 @@ int kfsw_param_set(const char *name, const struct kfsw_param_value *value)
 			result = kfsw_param_wire_apply(entry, value);
 		}
 	}
+#if CONFIG_KFSW_PARAM_PERSISTENCE
+	/* Decide with the accepted value still protected. Save after unlocking. */
+	bool save = result == 0 && kfsw_param_uses_snapshot(entry->info.flags) &&
+		    kfsw_param_autosave_enabled();
+#endif
 	kfsw_param_table_unlock();
 
 	/* Log accepted and refused changes. */
 	if (result == 0) {
 		kfsw_log_info("PARAM: %s set (%s)", name, kfsw_param_mode_name(entry->info.flags));
 #if CONFIG_KFSW_PARAM_PERSISTENCE
-		/* Save after releasing the lock, and only for persistent values. */
-		if (kfsw_param_autosave_enabled() &&
-		    ((entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U)) {
+		if (save) {
 			(void)kfsw_param_persist_save();
 		}
 #endif
@@ -937,8 +743,7 @@ int kfsw_param_restore_defaults(void)
 	for (size_t index = 0U; index < parameter_count; index++) {
 		const struct kfsw_param_entry *entry = &parameter_table[index];
 
-		if (((entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) == 0U) ||
-		    ((entry->info.flags & KFSW_PARAM_FLAG_OWNER_STORE) != 0U)) {
+		if (!kfsw_param_uses_snapshot(entry->info.flags)) {
 			continue;
 		}
 		read_default(entry, &value);
@@ -950,8 +755,7 @@ int kfsw_param_restore_defaults(void)
 	for (size_t index = 0U; index < parameter_count; index++) {
 		const struct kfsw_param_entry *entry = &parameter_table[index];
 
-		if (((entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) &&
-		    ((entry->info.flags & KFSW_PARAM_FLAG_OWNER_STORE) == 0U)) {
+		if (kfsw_param_uses_snapshot(entry->info.flags)) {
 			read_default(entry, &value);
 			result = kfsw_param_wire_apply(entry, &value);
 			if (result != 0) {
@@ -988,9 +792,9 @@ static atomic_t param_saves;
 static atomic_t param_load_failures;
 static atomic_t param_save_failures;
 
-void kfsw_param_count_save(void)
+uint32_t kfsw_param_count_save(void)
 {
-	(void)atomic_inc(&param_saves);
+	return (uint32_t)atomic_inc(&param_saves) + 1U;
 }
 
 void kfsw_param_count_load_failure(void)
@@ -1092,84 +896,4 @@ int kfsw_param_visit_tables(kfsw_param_table_visitor_t visitor, void *context)
 size_t kfsw_param_table_count(void)
 {
 	return table_count;
-}
-
-const char *kfsw_param_band_name(uint8_t table)
-{
-	if ((table >= KFSW_PARAM_TABLE_CORE_FIRST) && (table <= KFSW_PARAM_TABLE_CORE_LAST)) {
-		return "core";
-	}
-	if ((table >= KFSW_PARAM_TABLE_SERVICE_FIRST) && (table <= KFSW_PARAM_TABLE_SERVICE_LAST)) {
-		return "service";
-	}
-	if ((table >= KFSW_PARAM_TABLE_MODULE_FIRST) && (table <= KFSW_PARAM_TABLE_MODULE_LAST)) {
-		return "module";
-	}
-	return "invalid";
-}
-
-/*
- * One letter per property, like libparam's mask:
- *
- *   r  read-only
- *   w  writable
- *   p  persistent, so it survives a reset
- *   b  boot: the write is read when the node next starts
- *
- * Without "b" a value applies as soon as it is set.
- */
-const char *kfsw_param_mode_name(uint32_t flags)
-{
-	const bool persistent = (flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U;
-
-	/* String literals, so the shell and the CSP server can both call this. */
-	if ((flags & KFSW_PARAM_FLAG_READ_ONLY) != 0U) {
-		/* A read-only value is never applied, so "b" would say nothing. */
-		return persistent ? "rp" : "r";
-	}
-	if ((flags & KFSW_PARAM_FLAG_LIVE) != 0U) {
-		return persistent ? "wp" : "w";
-	}
-	return persistent ? "wpb" : "wb";
-}
-
-const char *kfsw_param_type_name(enum kfsw_param_type type)
-{
-	switch (type) {
-	case KFSW_PARAM_U8:
-		return "u8";
-	case KFSW_PARAM_U16:
-		return "u16";
-	case KFSW_PARAM_U32:
-		return "u32";
-	case KFSW_PARAM_U64:
-		return "u64";
-	case KFSW_PARAM_I8:
-		return "i8";
-	case KFSW_PARAM_I16:
-		return "i16";
-	case KFSW_PARAM_I32:
-		return "i32";
-	case KFSW_PARAM_I64:
-		return "i64";
-	case KFSW_PARAM_X8:
-		return "x8";
-	case KFSW_PARAM_X16:
-		return "x16";
-	case KFSW_PARAM_X32:
-		return "x32";
-	case KFSW_PARAM_X64:
-		return "x64";
-	case KFSW_PARAM_FLOAT:
-		return "float";
-	case KFSW_PARAM_DOUBLE:
-		return "double";
-	case KFSW_PARAM_STRING:
-		return "string";
-	case KFSW_PARAM_DATA:
-		return "data";
-	case KFSW_PARAM_INVALID:
-	default:
-		return "invalid";
-	}
 }

@@ -201,6 +201,8 @@ static void writer(void *a, void *b, void *c)
 	}
 }
 
+BUILD_ASSERT(CONFIG_KFSW_JOURNAL_PRIORITY <= K_LOWEST_APPLICATION_THREAD_PRIO,
+	     "KFSW_JOURNAL_PRIORITY must be an application priority");
 K_THREAD_DEFINE(kfsw_journal_thread, CONFIG_KFSW_JOURNAL_STACK_SIZE, writer, NULL, NULL, NULL,
 		CONFIG_KFSW_JOURNAL_PRIORITY, 0, SYS_FOREVER_MS);
 

@@ -96,6 +96,9 @@ static void hk_collector(void *a, void *b, void *c)
 	}
 }
 
+BUILD_ASSERT(IN_RANGE(CONFIG_KFSW_HK_PRIORITY, K_HIGHEST_APPLICATION_THREAD_PRIO,
+		      K_LOWEST_APPLICATION_THREAD_PRIO),
+	     "KFSW_HK_PRIORITY must be an application priority");
 K_THREAD_DEFINE(kfsw_hk_thread, CONFIG_KFSW_HK_STACK_SIZE, hk_collector, NULL, NULL, NULL,
 		CONFIG_KFSW_HK_PRIORITY, 0, SYS_FOREVER_MS);
 

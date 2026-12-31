@@ -85,6 +85,12 @@ static int save_budget(uint8_t left, uint8_t maximum)
 	if (result == 0) {
 		attempts_left = left;
 		attempts_max = maximum;
+	} else {
+		/* A failed write can close the store. The next request must reopen
+		 * it and read the durable budget before making another decision.
+		 */
+		attempts_left = UINT8_MAX;
+		attempts_max = UINT8_MAX;
 	}
 	return result;
 }

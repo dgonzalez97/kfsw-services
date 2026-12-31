@@ -51,6 +51,9 @@ BUILD_ASSERT((CONFIG_KFSW_LIMITS_INTERVAL_MS == 0) ||
 	     "KFSW_LIMITS_INTERVAL_MS must be zero or between 100 ms and an hour");
 BUILD_ASSERT(CONFIG_KFSW_LIMITS_MAX_RULES < KFSW_LIMITS_NO_RULE,
 	     "a rule index must not collide with the no-rule marker");
+BUILD_ASSERT(IN_RANGE(CONFIG_KFSW_LIMITS_PRIORITY, K_HIGHEST_APPLICATION_THREAD_PRIO,
+		      K_LOWEST_APPLICATION_THREAD_PRIO),
+	     "KFSW_LIMITS_PRIORITY must be an application priority");
 
 uint8_t kfsw_limits_enabled = 1U;
 uint32_t kfsw_limits_interval_ms = CONFIG_KFSW_LIMITS_INTERVAL_MS;

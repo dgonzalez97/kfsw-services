@@ -32,6 +32,9 @@ BUILD_ASSERT(CONFIG_KFSW_FWU_LITE_STACK_SIZE >= 6144,
 	     "Golden signature verification needs a 6144-byte server stack");
 #endif
 
+BUILD_ASSERT(IN_RANGE(CONFIG_KFSW_FWU_LITE_PRIORITY, K_HIGHEST_APPLICATION_THREAD_PRIO,
+		      K_LOWEST_APPLICATION_THREAD_PRIO),
+	     "KFSW_FWU_LITE_PRIORITY must be an application priority");
 static K_THREAD_STACK_DEFINE(server_stack, CONFIG_KFSW_FWU_LITE_STACK_SIZE);
 static struct k_thread server_thread;
 static bool server_running;

@@ -1,0 +1,186 @@
+menuconfig KFSW_HK
+	bool "K-FSW housekeeping service"
+	depends on KFSW_PARAM
+	help
+	  Collect a set of parameters in one request. Reading remote values
+	  needs KFSW_PARAM_CSP, and serving requests needs KFSW_HK_CSP.
+
+if KFSW_HK
+
+config KFSW_HK_REPORTS
+	int "Reports that can be defined"
+	default 4
+	range 1 16
+	help
+	  Each report holds its own definition and its own ring of samples, so
+	  this multiplies both the definition storage and KFSW_HK_HISTORY.
+
+config KFSW_HK_REMOTE_BUDGET_MS
+	int "Total remote read budget per HK report in milliseconds"
+	default 1000
+	range 10 60000
+	help
+	  Shared across nodes, descriptor lookup, queue admission and value reads.
+	  Expired entries remain zero and the sample is marked incomplete.
+	  Local sample callbacks and driver calls must supply their own bounds.
+
+config KFSW_HK_ENTRIES
+	int "Parameters one report may name"
+	default 16
+	range 1 64
+	help
+	  An upper bound on the definition, not on what fits: a report is also
+	  refused if its values exceed KFSW_HK_SAMPLE_BYTES, which is usually
+	  the limit reached first.
+
+config KFSW_HK_HISTORY
+	int "Samples each report keeps"
+	default 16
+	range 1 256
+	help
+	  Samples kept per report. At a one-minute period, 16 samples cover 16
+	  minutes.
+
+	  Costs KFSW_HK_REPORTS * this * KFSW_HK_SAMPLE_BYTES of static RAM.
+
+config KFSW_HK_SAMPLE_BYTES
+	int "Bytes one sample may occupy, header included"
+	default 160
+	range 32 240
+	help
+	  Largest sample, which is one CSP packet. 192 matches file transfer,
+	  commands and firmware update.
+
+config KFSW_HK_PERIOD_FLOOR_MS
+	int "Shortest period a report may be given"
+	default 1000
+	range 100 3600000
+	help
+	  Shortest collection period accepted.
+
+config KFSW_HK_STACK_SIZE
+	int "Collection thread stack size"
+	default 2560
+	range 1024 16384
+	help
+	  Collection holds a parameter value on the stack, and a string
+	  parameter is around 120 bytes of it.
+
+config KFSW_HK_PRIORITY
+	int "Collection thread priority"
+	default 4
+	help
+	  Below the router and the servers.
+
+config KFSW_HK_STORE
+	bool "Keep collected samples in a file"
+	depends on KFSW_STORAGE
+	help
+	  Write samples to /kfsw/hk so they survive a reset. Each report has one
+	  fixed-size ring file that doesn't grow.
+
+config KFSW_HK_STORE_CAPACITY
+	int "Samples one report's file holds"
+	depends on KFSW_HK_STORE
+	range 8 8192
+	default 256
+	help
+	  Records per file. A record is ten bytes of header plus the report's
+	  values. A 64 kB partition has about 40 kB free after LittleFS.
+
+config KFSW_HK_STORE_FLOOR_MS
+	int "Shortest store interval a report may be given"
+	depends on KFSW_HK_STORE
+	range 1000 3600000
+	default 10000
+	help
+	  Shortest store interval accepted, to limit flash wear.
+
+config KFSW_HK_STORE_ADVISED_MS
+	int "Store interval below which a warning is logged"
+	depends on KFSW_HK_STORE
+	range 1000 86400000
+	default 600000
+	help
+	  Store intervals between the floor and this value are accepted with a
+	  warning showing the writes per day and the erase budget.
+
+config KFSW_HK_STORE_ERASE_CYCLES
+	int "Erase cycles one flash block is rated for"
+	depends on KFSW_HK_STORE
+	range 100 1000000
+	default 10000
+	help
+	  Erase cycles of the storage flash, used in the store interval warning.
+	  The default suits the STM32L4 internal flash.
+
+config KFSW_HK_CSP
+	bool "Answer housekeeping requests over CSP"
+	depends on KFSW_CSP
+	default y
+	help
+	  Serve collected samples to other nodes over CSP.
+
+config KFSW_HK_BEACON
+	bool "Send samples unprompted"
+	depends on KFSW_HK_CSP
+	help
+	  Send a report's newest sample periodically without a request. Beacons
+	  have a minimum interval, can be turned off, and are skipped when CSP
+	  buffers are short.
+
+config KFSW_HK_BEACON_FLOOR_MS
+	int "Shortest beacon interval a report may be given"
+	depends on KFSW_HK_BEACON
+	range 1000 3600000
+	default 5000
+	help
+	  Shortest beacon interval accepted.
+
+config KFSW_HK_BEACON_PORT
+	int "CSP port a beacon is addressed to"
+	depends on KFSW_HK_BEACON
+	range 1 CSP_PORT_MAX_BIND
+	default 15
+	help
+	  Destination port of beacons. Nothing binds it, so a beacon can't reach
+	  another node's request handler. Ground listeners use the source port.
+
+config KFSW_HK_BEACON_BUFFER_RESERVE
+	int "CSP buffers a beacon will not take"
+	depends on KFSW_HK_BEACON
+	range 1 64
+	default 4
+	help
+	  Skip a beacon when fewer CSP buffers than this are free.
+
+config KFSW_HK_CSP_PORT
+	int "CSP port for housekeeping requests"
+	depends on KFSW_HK_CSP
+	default 14
+	range 1 CSP_PORT_MAX_BIND
+	help
+	  Ports in use: 9 file transfer, 10 parameter transactions, 11 commands,
+	  12 parameter list, 13 firmware upload.
+
+config KFSW_HK_SERVER_STACK_SIZE
+	int "Housekeeping server thread stack size"
+	depends on KFSW_HK_CSP
+	default 2048
+	range 1024 16384
+
+config KFSW_HK_SERVER_PRIORITY
+	int "Housekeeping server thread priority"
+	depends on KFSW_HK_CSP
+	default 3
+
+config KFSW_HK_PERSISTENCE
+	bool "Keep report definitions across a reset"
+	depends on KFSW_STORAGE
+	select CRC
+	default y
+	help
+	  Save report definitions to /kfsw/hk with a CRC, through a temporary
+	  file. Without this, definitions are lost at reset.
+
+endif # KFSW_HK

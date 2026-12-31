@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/util.h>
@@ -24,6 +25,7 @@
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_FBO
 #include <kfsw/services/log.h>
 
+#include "../command/command_admission.h"
 #include "fbo_internal.h"
 
 /*
@@ -58,7 +60,10 @@ static uint32_t finished_count;
 static K_MUTEX_DEFINE(queue_lock);
 static K_SEM_DEFINE(wake, 0, 1);
 
-static uint32_t latency_s = CONFIG_KFSW_FBO_SCHEDULE_LATENCY_S;
+/* Applying the latency parameter need not wait for a queue save. */
+static atomic_t latency_s = ATOMIC_INIT(CONFIG_KFSW_FBO_SCHEDULE_LATENCY_S);
+
+/* The queue lock protects the per-boot counters and the slots they describe. */
 static uint32_t releases;
 static uint32_t refusals;
 static uint32_t overdues;
@@ -114,6 +119,13 @@ BUILD_ASSERT(CONFIG_KFSW_FBO_SCHEDULE_ENTRIES <= UINT8_MAX, "a slot is one byte 
 static uint8_t record_entry[RECORD_ENTRY_SIZE];
 static uint32_t save_failures;
 #endif
+
+static void increment(uint32_t *counter)
+{
+	if (*counter < UINT32_MAX) {
+		(*counter)++;
+	}
+}
 
 static size_t tokenise(char *text, char **tokens, size_t max)
 {
@@ -335,9 +347,7 @@ static int save(void)
 		result = kfsw_snapshot_finish(&file, RECORD_PATH, RECORD_TEMPORARY_PATH, result);
 	}
 	if (result != 0) {
-		if (save_failures < UINT32_MAX) {
-			save_failures++;
-		}
+		increment(&save_failures);
 		kfsw_log_error("FBO: the queue was not saved (%d)", result);
 	}
 	return result;
@@ -495,7 +505,7 @@ static uint32_t latency_floor_s(void)
 
 uint32_t kfsw_fbo_schedule_get_latency_s(void)
 {
-	return latency_s;
+	return (uint32_t)atomic_get(&latency_s);
 }
 
 int kfsw_fbo_schedule_check_latency_s(uint32_t seconds)
@@ -513,7 +523,7 @@ int kfsw_fbo_schedule_set_latency_s(uint32_t seconds)
 	if (result != 0) {
 		return result;
 	}
-	latency_s = seconds;
+	atomic_set(&latency_s, (atomic_val_t)seconds);
 	return 0;
 }
 
@@ -550,35 +560,38 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	if ((kind != KFSW_FBO_TIME_RELATIVE) && (kind != KFSW_FBO_TIME_ABSOLUTE)) {
 		return -EINVAL;
 	}
-	if (kind == KFSW_FBO_TIME_RELATIVE) {
-		if ((when <= 0) || (when > KFSW_FBO_SCHEDULE_DELAY_MAX_S)) {
-			return -EINVAL;
-		}
-	} else {
-		if (when <= 0) {
-			return -EINVAL;
-		}
+	if ((when <= 0) ||
+	    ((kind == KFSW_FBO_TIME_RELATIVE) && (when > KFSW_FBO_SCHEDULE_DELAY_MAX_S))) {
+		return -EINVAL;
+	}
+	strcpy(text, line);
+	k_mutex_lock(&queue_lock, K_FOREVER);
+	if (kind == KFSW_FBO_TIME_ABSOLUTE) {
 		/* The gate: with nothing having set the clock this power cycle,
 		 * an absolute entry has no time to be due against.
 		 */
 		if (kfsw_fbo_schedule_clock_seconds(&now_utc) != 0) {
-			refusals++;
 			kfsw_log_warning("FBO: absolute entry refused, the clock is not set");
-			return -ENODATA;
+			outcome = -ENODATA;
+			goto refused;
 		}
-		if ((now_utc - when) > (int64_t)latency_s) {
-			refusals++;
-			return -ETIME;
+		if ((now_utc - when) > (int64_t)kfsw_fbo_schedule_get_latency_s()) {
+			outcome = -ETIME;
+			goto refused;
 		}
 	}
-#if !CONFIG_KFSW_COMMAND_CSP
+#if CONFIG_KFSW_COMMAND_CSP
+	if (node >= KFSW_CSP_BROADCAST_ADDRESS) {
+		outcome = -EINVAL;
+		goto refused;
+	}
+#else
 	if (node != 0U) {
+		k_mutex_unlock(&queue_lock);
 		return -ENOTSUP;
 	}
 #endif
 
-	strcpy(text, line);
-	k_mutex_lock(&queue_lock, K_FOREVER);
 	outcome = build(text, add_text, &info, args, &count);
 	/* A release here has no sender, so authority would refuse it when it came due. */
 	if ((outcome == 0) && is_this_node(node) &&
@@ -586,9 +599,7 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 		outcome = -EPERM;
 	}
 	if (outcome != 0) {
-		refusals++;
-		k_mutex_unlock(&queue_lock);
-		return outcome;
+		goto refused;
 	}
 	hash = content_hash((uint8_t)kind, when, node, line);
 	for (size_t slot = 0U; slot < ARRAY_SIZE(slots); slot++) {
@@ -606,9 +617,8 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	}
 	free_slot = slot_for_add();
 	if (free_slot == ARRAY_SIZE(slots)) {
-		refusals++;
-		k_mutex_unlock(&queue_lock);
-		return -ENOSPC;
+		outcome = -ENOSPC;
+		goto refused;
 	}
 
 	struct slot *target = &slots[free_slot];
@@ -632,9 +642,7 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	outcome = save_for(target);
 	if (outcome != 0) {
 		*target = replaced;
-		refusals++;
-		k_mutex_unlock(&queue_lock);
-		return outcome;
+		goto refused;
 	}
 	*index = (uint16_t)free_slot;
 	added_hash = queue_hash();
@@ -644,6 +652,11 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	kfsw_log_info("FBO: entry %u scheduled, %.*s, queue 0x%08x", *index,
 		      kfsw_command_log_length(line), line, added_hash);
 	return 0;
+
+refused:
+	increment(&refusals);
+	k_mutex_unlock(&queue_lock);
+	return outcome;
 }
 
 int kfsw_fbo_schedule_cancel(uint16_t index)
@@ -722,7 +735,10 @@ static uint32_t remaining(const struct slot *slot, int64_t mono_ms, bool utc_ok,
 	} else {
 		return 0U;
 	}
-	return (left > 0) ? (uint32_t)left : 0U;
+	if (left <= 0) {
+		return 0U;
+	}
+	return (uint32_t)MIN(left, (int64_t)UINT32_MAX);
 }
 
 int kfsw_fbo_schedule_get_entry(uint16_t index, struct kfsw_fbo_schedule_entry *entry)
@@ -736,13 +752,13 @@ int kfsw_fbo_schedule_get_entry(uint16_t index, struct kfsw_fbo_schedule_entry *
 	if (index >= ARRAY_SIZE(slots)) {
 		return -ENOENT;
 	}
-	utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
 	k_mutex_lock(&queue_lock, K_FOREVER);
 	if (!slots[index].used) {
 		k_mutex_unlock(&queue_lock);
 		return -ENOENT;
 	}
 	*entry = slots[index].entry;
+	utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
 	entry->remaining_s =
 		remaining(&slots[index], (int64_t)kfsw_time_monotonic_ms(), utc_ok, utc);
 	k_mutex_unlock(&queue_lock);
@@ -753,17 +769,18 @@ int kfsw_fbo_schedule_get_status(struct kfsw_fbo_schedule_status *status)
 {
 	int64_t utc = 0;
 	int64_t mono;
+	bool have_relative = false;
 	bool utc_ok;
 
 	if (status == NULL) {
 		return -EINVAL;
 	}
-	utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
-	mono = (int64_t)kfsw_time_monotonic_ms();
 	memset(status, 0, sizeof(*status));
 	k_mutex_lock(&queue_lock, K_FOREVER);
+	utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
+	mono = (int64_t)kfsw_time_monotonic_ms();
 	status->capacity = (uint16_t)ARRAY_SIZE(slots);
-	status->latency_s = latency_s;
+	status->latency_s = kfsw_fbo_schedule_get_latency_s();
 	status->releases = releases;
 	status->refusals = refusals;
 	status->overdues = overdues;
@@ -792,8 +809,10 @@ int kfsw_fbo_schedule_get_status(struct kfsw_fbo_schedule_status *status)
 			} else {
 				uint32_t left = remaining(slot, mono, utc_ok, utc);
 
-				if ((status->next_due_s == 0U) || (left < status->next_due_s)) {
+				/* Zero also means due now while the release thread is busy. */
+				if (!have_relative || (left < status->next_due_s)) {
 					status->next_due_s = left;
+					have_relative = true;
 				}
 			}
 			break;
@@ -822,66 +841,162 @@ int kfsw_fbo_schedule_get_status(struct kfsw_fbo_schedule_status *status)
 }
 
 /* Run one entry's command. The queue lock is not held: a handler may block. */
-static void invoke(struct kfsw_fbo_schedule_entry *entry, int *outcome,
-		   struct kfsw_command_result *result)
+static int invoke(const struct kfsw_fbo_schedule_entry *entry, struct kfsw_command_result *result,
+		  struct kfsw_command_window *window)
 {
 	struct kfsw_command_arg args[KFSW_COMMAND_MAX_ARGS];
 	struct kfsw_command_info info;
 	char text[KFSW_FBO_SCHEDULE_LINE_MAX];
 	size_t count = 0U;
+	int outcome;
 
 	strcpy(text, entry->line);
-	*outcome = build(text, release_text, &info, args, &count);
-	if (*outcome != 0) {
-		return;
+	outcome = build(text, release_text, &info, args, &count);
+	if (outcome != 0) {
+		return outcome;
 	}
 	if (entry->node == 0U) {
-		*outcome = kfsw_command_invoke(info.name, args, count, result);
-		return;
+		return kfsw_command_invoke_window(info.name, args, count, result, window);
 	}
-#if CONFIG_KFSW_COMMAND_RETRY && CONFIG_KFSW_COMMAND_CSP
-	/* A ticket, so a link retry cannot execute the release twice. */
-	*outcome = kfsw_command_invoke_remote_retry(entry->node, info.name, args, count, result);
-#elif CONFIG_KFSW_COMMAND_CSP
-	*outcome = kfsw_command_invoke_remote(entry->node, info.name, args, count, result);
+#if CONFIG_KFSW_COMMAND_CSP
+	return kfsw_command_invoke_remote_window(entry->node, info.name, args, count,
+						 IS_ENABLED(CONFIG_KFSW_COMMAND_RETRY), result,
+						 window);
 #else
-	*outcome = -ENOTSUP;
+	return -ENOTSUP;
 #endif
 }
 
-static int prepare_release(size_t index, bool utc_ok, int64_t utc,
-			   struct kfsw_fbo_schedule_entry *entry)
+/* Compare relative and UTC deadlines in milliseconds, including ties within one second. */
+static bool due_now(const struct slot *slot, int64_t mono_ms, bool utc_ok, int64_t utc,
+		    int64_t *lateness_ms)
 {
-	slots[index].entry.status = KFSW_FBO_ENTRY_RUNNING;
-	slots[index].entry.released_utc = utc_ok ? utc : 0;
-	if (releases < UINT32_MAX) {
-		releases++;
+	if (slot->entry.kind == KFSW_FBO_TIME_RELATIVE) {
+		if (mono_ms < slot->due_uptime_ms) {
+			return false;
+		}
+		*lateness_ms = mono_ms - slot->due_uptime_ms;
+		return true;
 	}
-	/* Persist RUNNING before the effect, so a reset cannot release it twice. */
-	int outcome = save_for(&slots[index]);
+	if (!utc_ok || (utc < slot->entry.due_utc)) {
+		return false;
+	}
+	uint64_t elapsed_s = (uint64_t)utc - (uint64_t)slot->entry.due_utc;
 
-	if (outcome != 0) {
-		finish(&slots[index], KFSW_FBO_ENTRY_FAILED);
-		slots[index].entry.result = outcome;
-		last_error = outcome;
-		return outcome;
-	}
-	*entry = slots[index].entry;
-	return 0;
+	*lateness_ms = (int64_t)MIN(elapsed_s, (uint64_t)(INT64_MAX / MSEC_PER_SEC)) * MSEC_PER_SEC;
+	return true;
 }
 
-static void release(struct kfsw_fbo_schedule_entry *entry)
+struct release_window {
+	struct kfsw_command_window command;
+	const struct slot *selected;
+	int64_t utc;
+	int64_t lateness_ms;
+	bool due;
+	bool stopped;
+};
+
+/* Use the reserved copy, never the queue lock, during command admission.
+ * A late retry must not change the release time or undo an earlier send.
+ */
+static int32_t release_budget_ms(struct kfsw_command_window *command, bool execution_sent)
 {
+	struct release_window *window = CONTAINER_OF(command, struct release_window, command);
+	const struct slot *slot = window->selected;
+	int64_t utc = 0;
+	int64_t lateness = 0;
+	bool utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
+	int64_t mono = (int64_t)kfsw_time_monotonic_ms();
+	bool due = due_now(slot, mono, utc_ok, utc, &lateness);
+	int64_t latency_ms = (int64_t)kfsw_fbo_schedule_get_latency_s() * MSEC_PER_SEC;
+	bool stopped = !due || (lateness > latency_ms);
+
+	if (!execution_sent) {
+		window->utc = utc_ok ? utc : 0;
+		window->lateness_ms = lateness;
+		window->due = due;
+		window->stopped = stopped;
+	}
+	if (stopped) {
+		return -ETIME;
+	}
+	/* At the UTC limit only immediate entry is possible. */
+	return (int32_t)(latency_ms - lateness);
+}
+
+static void mark_overdue(struct slot *slot, int64_t lateness)
+{
+	finish(slot, KFSW_FBO_ENTRY_OVERDUE);
+	slot->entry.released_utc = 0;
+	slot->entry.command_status = KFSW_COMMAND_UNAVAILABLE;
+	slot->entry.result = -ETIME;
+	increment(&overdues);
+	kfsw_log_warning("FBO: entry %u is %lld ms late and will not run",
+			 (unsigned int)slot->entry.index, (long long)lateness);
+	kfsw_fbo_note(KFSW_FBO_EVENT_OVERDUE, KFSW_EVENT_ERROR, slot->entry.index);
+}
+
+/* A failed deferral leaves RUNNING on disk. A reset then reports the interrupted
+ * release without ever repeating it. Keep the entry failed in RAM as well.
+ */
+static bool save_release(struct slot *slot, enum kfsw_fbo_entry_status status, int64_t utc)
+{
+	slot->entry.status = status;
+	slot->entry.released_utc = utc;
+	int outcome = save_for(slot);
+
+	if (outcome != 0) {
+		finish(slot, KFSW_FBO_ENTRY_FAILED);
+		slot->entry.released_utc = 0;
+		slot->entry.command_status = KFSW_COMMAND_UNAVAILABLE;
+		slot->entry.result = outcome;
+		last_error = outcome;
+		kfsw_log_error("FBO: entry %u not released, state not saved (%d)",
+			       (unsigned int)slot->entry.index, outcome);
+		return false;
+	}
+	return true;
+}
+
+static void release(const struct slot *selected)
+{
+	const struct kfsw_fbo_schedule_entry *entry = &selected->entry;
+	struct release_window window = {
+		.command.remaining_ms = release_budget_ms,
+		.selected = selected,
+	};
 	/* What is recorded when the command cannot even be sent. */
 	struct kfsw_command_result result = {.status = KFSW_COMMAND_UNAVAILABLE};
 	size_t index = entry->index;
 	bool failed;
 	int outcome;
 
+	/* Saving RUNNING or yielding at unlock can outlast the latency buffer.
+	 * Only this thread can finish or reschedule the reserved slot.
+	 */
+	outcome = release_budget_ms(&window.command, false);
+	if (outcome >= 0) {
+		outcome = invoke(entry, &result, &window.command);
+	}
+	/* A handler can itself return -ETIME. Only a pre-dispatch check can
+	 * prove that no command ran and that deferring is safe.
+	 */
+	if (window.stopped) {
+		k_mutex_lock(&queue_lock, K_FOREVER);
+		if (window.due) {
+			mark_overdue(&slots[index], window.lateness_ms);
+			(void)save();
+		} else {
+			/* No command ran. Wait again if UTC was lost or stepped back. */
+			(void)save_release(&slots[index], KFSW_FBO_ENTRY_SCHEDULED, 0);
+		}
+		k_mutex_unlock(&queue_lock);
+		return;
+	}
 	kfsw_fbo_note(KFSW_FBO_EVENT_RELEASED, KFSW_EVENT_INFO, (uint16_t)index);
-	invoke(entry, &outcome, &result);
 
 	k_mutex_lock(&queue_lock, K_FOREVER);
+	slots[index].entry.released_utc = window.utc;
 	slots[index].entry.result = outcome;
 	slots[index].entry.command_status = (uint8_t)result.status;
 	/* ACCEPTED is how reboot and golden_enter report success: the effect
@@ -908,92 +1023,6 @@ static void release(struct kfsw_fbo_schedule_entry *entry)
 	}
 }
 
-/* Mark anything later than the buffer overdue, and report the earliest due. */
-static bool due_now(const struct slot *slot, int64_t mono_ms, bool utc_ok, int64_t utc,
-		    int64_t *lateness_s)
-{
-	if (slot->entry.kind == KFSW_FBO_TIME_RELATIVE) {
-		if (mono_ms < slot->due_uptime_ms) {
-			return false;
-		}
-		*lateness_s = (mono_ms - slot->due_uptime_ms) / 1000;
-		return true;
-	}
-	if (!utc_ok || (utc < slot->entry.due_utc)) {
-		return false;
-	}
-	*lateness_s = utc - slot->entry.due_utc;
-	return true;
-}
-
-static void sweep(bool utc_ok, int64_t utc)
-{
-	int64_t mono = (int64_t)kfsw_time_monotonic_ms();
-	unsigned int released = 0U;
-
-	/* A reloaded entry can be due before startup has registered its command. */
-	if (!kfsw_command_is_initialized()) {
-		return;
-	}
-	while (released < CONFIG_KFSW_FBO_SCHEDULE_BURST) {
-		size_t candidate = ARRAY_SIZE(slots);
-		int64_t earliest = 0;
-		bool marked = false;
-
-		k_mutex_lock(&queue_lock, K_FOREVER);
-		for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
-			struct slot *slot = &slots[index];
-			int64_t lateness = 0;
-
-			if (!slot->used || (slot->entry.status != KFSW_FBO_ENTRY_SCHEDULED)) {
-				continue;
-			}
-			if (!due_now(slot, mono, utc_ok, utc, &lateness)) {
-				continue;
-			}
-			if (lateness > (int64_t)latency_s) {
-				finish(slot, KFSW_FBO_ENTRY_OVERDUE);
-				slot->entry.result = -ETIME;
-				if (overdues < UINT32_MAX) {
-					overdues++;
-				}
-				kfsw_log_warning("FBO: entry %u is %lld s late and will not run",
-						 (unsigned int)index, (long long)lateness);
-				kfsw_fbo_note(KFSW_FBO_EVENT_OVERDUE, KFSW_EVENT_ERROR,
-					      (uint16_t)index);
-				marked = true;
-				continue;
-			}
-			/* Earliest due first, so release order follows time order. */
-			if ((candidate == ARRAY_SIZE(slots)) || (lateness > earliest)) {
-				candidate = index;
-				earliest = lateness;
-			}
-		}
-		if (marked) {
-			/* Best effort: a lost mark is made again after a reset. */
-			(void)save();
-		}
-		if (candidate == ARRAY_SIZE(slots)) {
-			k_mutex_unlock(&queue_lock);
-			return;
-		}
-		struct kfsw_fbo_schedule_entry entry;
-		int outcome = prepare_release(candidate, utc_ok, utc, &entry);
-
-		k_mutex_unlock(&queue_lock);
-		if (outcome == 0) {
-			release(&entry);
-		} else {
-			kfsw_log_error("FBO: entry %u not released, its start was not saved (%d)",
-				       (unsigned int)candidate, outcome);
-		}
-		released++;
-		mono = (int64_t)kfsw_time_monotonic_ms();
-		utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
-	}
-}
-
 /*
  * A step is the wall clock disagreeing with the monotonic clock. It is counted
  * and reported; it changes no entry's status by itself, and relative entries
@@ -1014,9 +1043,7 @@ static void check_step(bool utc_ok, int64_t utc, int64_t mono)
 		drift = ((utc - last_utc) * 1000) - (mono - last_mono);
 		if ((drift > CONFIG_KFSW_FBO_SCHEDULE_STEP_MS) ||
 		    (drift < -CONFIG_KFSW_FBO_SCHEDULE_STEP_MS)) {
-			if (clock_steps < UINT32_MAX) {
-				clock_steps++;
-			}
+			increment(&clock_steps);
 			kfsw_log_warning("FBO: wall clock stepped %lld ms", (long long)drift);
 			kfsw_fbo_note(KFSW_FBO_EVENT_CLOCK_STEP, KFSW_EVENT_WARNING,
 				      (uint16_t)clock_steps);
@@ -1027,6 +1054,90 @@ static void check_step(bool utc_ok, int64_t utc, int64_t mono)
 	have_last = true;
 }
 
+static void sweep(void)
+{
+	unsigned int released = 0U;
+#if CONFIG_KFSW_COMMAND_CSP
+	struct kfsw_csp_info csp = {0};
+
+	/* Sample once per sweep, outside the queue lock. Startup can still be
+	 * opening interfaces when the command registry becomes available.
+	 */
+	(void)kfsw_csp_get_info(&csp);
+#endif
+
+	while (released < CONFIG_KFSW_FBO_SCHEDULE_BURST) {
+		size_t candidate = ARRAY_SIZE(slots);
+		int64_t earliest = 0;
+		int64_t utc = 0;
+		int64_t mono;
+		uint32_t latency;
+		bool utc_ok;
+		bool marked = false;
+
+		/* A queue save or the preceding handler can outlast the latency buffer. */
+		k_mutex_lock(&queue_lock, K_FOREVER);
+		utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
+		mono = (int64_t)kfsw_time_monotonic_ms();
+		check_step(utc_ok, utc, mono);
+		/* Expiry still applies if startup cannot publish the registry. */
+		bool commands_ready = kfsw_command_is_initialized();
+
+		latency = kfsw_fbo_schedule_get_latency_s();
+		for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
+			struct slot *slot = &slots[index];
+			int64_t lateness = 0;
+
+			if (!slot->used || (slot->entry.status != KFSW_FBO_ENTRY_SCHEDULED)) {
+				continue;
+			}
+			if (!due_now(slot, mono, utc_ok, utc, &lateness)) {
+				continue;
+			}
+			if (lateness > (int64_t)latency * MSEC_PER_SEC) {
+				mark_overdue(slot, lateness);
+				marked = true;
+				continue;
+			}
+			if (!commands_ready) {
+				continue;
+			}
+#if CONFIG_KFSW_COMMAND_CSP
+			/* Leave remote entries scheduled until routing starts. Local
+			 * commands, including our own CSP address, can run already.
+			 */
+			if ((slot->entry.node != 0U) && (slot->entry.node != csp.address) &&
+			    (!csp.initialized || !csp.router_running)) {
+				continue;
+			}
+#endif
+			/* Earliest due first, so release order follows time order. */
+			if ((candidate == ARRAY_SIZE(slots)) || (lateness > earliest)) {
+				candidate = index;
+				earliest = lateness;
+			}
+		}
+		if (candidate == ARRAY_SIZE(slots)) {
+			if (marked) {
+				(void)save();
+			}
+			k_mutex_unlock(&queue_lock);
+			return;
+		}
+		/* The RUNNING record also saves any overdue marks from this pass. */
+		increment(&releases);
+		bool saved =
+			save_release(&slots[candidate], KFSW_FBO_ENTRY_RUNNING, utc_ok ? utc : 0);
+		struct slot selected = slots[candidate];
+
+		k_mutex_unlock(&queue_lock);
+		if (saved) {
+			release(&selected);
+		}
+		released++;
+	}
+}
+
 static void schedule_thread(void *arg1, void *arg2, void *arg3)
 {
 	ARG_UNUSED(arg1);
@@ -1034,16 +1145,13 @@ static void schedule_thread(void *arg1, void *arg2, void *arg3)
 	ARG_UNUSED(arg3);
 
 	while (true) {
-		int64_t utc = 0;
-		bool utc_ok;
-
 		(void)k_sem_take(&wake, K_MSEC(CONFIG_KFSW_FBO_SCHEDULE_TICK_MS));
-		utc_ok = kfsw_fbo_schedule_clock_seconds(&utc) == 0;
-		check_step(utc_ok, utc, (int64_t)kfsw_time_monotonic_ms());
-		sweep(utc_ok, utc);
+		sweep();
 	}
 }
 
+BUILD_ASSERT(CONFIG_KFSW_FBO_SCHEDULE_PRIORITY <= K_LOWEST_APPLICATION_THREAD_PRIO,
+	     "KFSW_FBO_SCHEDULE_PRIORITY must be an application priority");
 K_THREAD_DEFINE(kfsw_fbo_schedule_thread, CONFIG_KFSW_FBO_SCHEDULE_STACK_SIZE, schedule_thread,
 		NULL, NULL, NULL, CONFIG_KFSW_FBO_SCHEDULE_PRIORITY, 0, SYS_FOREVER_MS);
 

@@ -126,6 +126,12 @@ int kfsw_fbo_get_status(struct kfsw_fbo_status *status);
  *  command exactly as a procedure line does, so a release is an ordinary
  *  invocation with the same validation, counters and events.
  *
+ *  The latency limit is inclusive. Admission checks the clock again after
+ *  waiting for a handler or client, just before calling the local handler or
+ *  handing an execution request to CSP. Link delivery, execution and replies
+ *  can finish later. Losing UTC or stepping back before the due time defers
+ *  an absolute entry only while no execution request has been sent.
+ *
  *  With CONFIG_KFSW_FBO_SCHEDULE_PERSIST the queue is saved on every change
  *  and read back at boot. A change to an absolute entry is saved before it
  *  takes effect, and its release is saved as running before the command runs,
@@ -172,7 +178,7 @@ enum kfsw_fbo_time_kind {
 enum kfsw_fbo_entry_status {
 	/** Waiting for its time. */
 	KFSW_FBO_ENTRY_SCHEDULED = 0,
-	/** Released; the handler has not returned yet. */
+	/** Reserved for admission or awaiting the command result. */
 	KFSW_FBO_ENTRY_RUNNING = 1,
 	/** Released and the command reported success. */
 	KFSW_FBO_ENTRY_COMPLETED = 2,
@@ -192,7 +198,7 @@ struct kfsw_fbo_schedule_entry {
 	char line[KFSW_FBO_SCHEDULE_LINE_MAX];
 	/** Absolute entry: UTC second it is due. Zero for a relative entry. */
 	int64_t due_utc;
-	/** UTC second it was released, or 0 when the clock was not set then. */
+	/** UTC at selection while running, then at admission, or 0 if unavailable. */
 	int64_t released_utc;
 	/** Relative entry: seconds asked for. Zero for an absolute entry. */
 	uint32_t delay_s;
@@ -308,8 +314,8 @@ int kfsw_fbo_schedule_get_status(struct kfsw_fbo_schedule_status *status);
 /**
  * @brief Change the latency buffer.
  *
- * An entry due less than this long ago still runs; anything later reports
- * overdue instead of firing at the wrong time.
+ * The delay limit includes the final check before the local handler call
+ * or first CSP execution request. Delivery and completion can follow later.
  *
  * @retval 0 Applied.
  * @retval -ERANGE Below the command reply timeout, which would make a release

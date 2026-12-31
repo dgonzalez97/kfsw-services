@@ -119,6 +119,9 @@ static void hk_server(void *arg1, void *arg2, void *arg3)
 	}
 }
 
+BUILD_ASSERT(IN_RANGE(CONFIG_KFSW_HK_SERVER_PRIORITY, K_HIGHEST_APPLICATION_THREAD_PRIO,
+		      K_LOWEST_APPLICATION_THREAD_PRIO),
+	     "KFSW_HK_SERVER_PRIORITY must be an application priority");
 K_THREAD_DEFINE(kfsw_hk_server_thread, CONFIG_KFSW_HK_SERVER_STACK_SIZE, hk_server, NULL, NULL,
 		NULL, CONFIG_KFSW_HK_SERVER_PRIORITY, 0, SYS_FOREVER_MS);
 

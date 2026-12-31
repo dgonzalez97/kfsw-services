@@ -3,7 +3,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
 #include <csp/csp.h>
-#include <csp/csp_rtable.h>
+#include <csp/csp_iflist.h>
 #include <kfsw/comms/csp.h>
 #include <kfsw/comms/uart.h>
 #include <kfsw/services/warm_csp.h>
@@ -23,9 +23,11 @@ static bool started;
 
 static bool route_valid(void)
 {
-	const csp_route_t *route = csp_rtable_find_route(peer_node);
-	return route != NULL && route->iface == peer_interface && route->address == peer_node &&
-	       route->netmask == KFSW_CSP_HOST_BITS && route->via == CSP_NO_VIA_ADDRESS;
+	struct kfsw_csp_route_info route;
+
+	return kfsw_csp_route_lookup(peer_node, &route) == 0 && !route.multiple_interfaces &&
+	       route.address == peer_node && route.prefix_length == KFSW_CSP_HOST_BITS &&
+	       !route.has_via && strcmp(route.interface_name, peer_interface->name) == 0;
 }
 
 static bool find_uart(const struct kfsw_uart_info *info, void *context)
@@ -91,7 +93,11 @@ static void receive(uint64_t now_ms)
 		if (packet == NULL) {
 			break;
 		}
-		if (packet->id.src != peer_node || packet->id.sport != CONFIG_KFSW_WARM_CSP_PORT ||
+		const char *ingress = kfsw_csp_packet_ingress(packet);
+
+		if (ingress == NULL || strcmp(ingress, peer_interface->name) != 0 ||
+		    packet->id.dst != peer_interface->addr || packet->id.src != peer_node ||
+		    packet->id.sport != CONFIG_KFSW_WARM_CSP_PORT ||
 		    kfsw_warm_decode(packet->data, packet->length, &message) != 0 ||
 		    kfsw_warm_receive(&status.policy, &message, now_ms) != 0) {
 			status.rejected++;

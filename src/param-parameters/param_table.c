@@ -5,6 +5,8 @@
 
 #include <kfsw/services/parameter.h>
 
+#include "../parameter/parameter_internal.h"
+
 /*
  * Parameter service counters and settings.
  */
@@ -104,7 +106,7 @@ static const struct kfsw_param_definition param_param_definitions[] = {
 		.type = KFSW_PARAM_U16,
 		.flags = KFSW_PARAM_FLAG_READ_ONLY,
 		.name = "param_persistent",
-		.description = "Of those, the ones a snapshot carries",
+		.description = "Persistent parameters, including owner-managed storage",
 		.value = &param_persistent,
 		.sample = sample_persistent,
 	},
@@ -133,7 +135,7 @@ static const struct kfsw_param_definition param_param_definitions[] = {
 		.flags = KFSW_PARAM_FLAG_CONFIGURATION | KFSW_PARAM_FLAG_PERSISTENT |
 			 KFSW_PARAM_FLAG_LIVE,
 		.name = "param_autosave",
-		.description = "Write a snapshot after every accepted change",
+		.description = "Save accepted changes to snapshot-backed values",
 		.value = &param_autosave,
 		/* On by default: an accepted change to a persistent value writes the snapshot. */
 		.default_value = {.u8 = 1U},
@@ -210,5 +212,9 @@ const struct kfsw_param_definition_set kfsw_param_param_definitions = {
 
 bool kfsw_param_autosave_enabled(void)
 {
-	return param_autosave != 0U;
+	kfsw_param_table_lock();
+	bool enabled = param_autosave != 0U;
+
+	kfsw_param_table_unlock();
+	return enabled;
 }

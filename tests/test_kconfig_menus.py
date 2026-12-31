@@ -13,6 +13,28 @@ import kconfiglib  # noqa: E402
 
 
 class KconfigMenus(unittest.TestCase):
+    def test_platform_options_stay_in_the_platform_menu(self):
+        config = kconfiglib.Kconfig(str(WORKSPACE / "kfsw-platform/Kconfig"), warn=False)
+        root = config.top_node.list
+        self.assertEqual(root.prompt[0], "K-FSW platform")
+        self.assertIsNone(root.next)
+        for option, owner in (("WATCHDOG_TIMEOUT_MS", "WATCHDOG"),
+                              ("LASTWORDS_SUPPLY_WATCH", "LASTWORDS")):
+            node = config.syms["KFSW_" + option].nodes[0]
+            self.assertIs(node.parent.item, config.syms["KFSW_" + owner])
+
+    def test_worker_priority_ranges_exclude_the_default_idle_priority(self):
+        # The supported boards use 15 preemptible priorities (0 through 14).
+        config = kconfiglib.Kconfig(str(WORKSPACE / "kfsw-services/Kconfig"), warn=False)
+        for option in ("JOURNAL", "LOG_REMOTE", "PARAM_VALUE", "FBO", "FBO_SCHEDULE",
+                       "HEALTH_SUPERVISOR"):
+            with self.subTest(worker=option):
+                priority = config.syms[f"KFSW_{option}_PRIORITY"]
+                self.assertTrue(priority.ranges)
+                for low, high, *_ in priority.ranges:
+                    self.assertGreaterEqual(int(low.name), 0)
+                    self.assertLess(int(high.name), 15)
+
     def test_service_options_have_submenus(self):
         for repository in ("kfsw-services", "kfsw-comms"):
             with self.subTest(repository=repository):

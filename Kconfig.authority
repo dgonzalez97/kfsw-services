@@ -1,0 +1,67 @@
+menu "Command authority"
+
+config KFSW_NODE_PIN
+	string "PIN of this node (4 digits)"
+	default "1234"
+	help
+	  Whoever quotes this PIN may restart this node, send it to Golden,
+	  activate an uploaded image with FWU lite and, where
+	  KFSW_GOLDEN_UPDATE allows it, replace Golden. The sender's node number
+	  and link do not matter. Four digits; the build refuses anything else, and
+	  0000 too. The default is for testing. The PIN is part of the image and
+	  cannot be read or changed at run time. It travels in
+	  clear, so it is no protection against someone listening on the link.
+
+config KFSW_AUTHORITY_GROUND_NODE
+ int "Trusted ground CSP source node"
+ range 1 16382
+ default 16
+ help
+   PROVISIONAL node 16 follows the ground composition default. Set the
+   mission ground node in the profile. This address is not authentication.
+
+config KFSW_AUTHORITY_OBC_NODE
+ int "Trusted OBC CSP source node"
+ range 1 16382
+ default 1
+ help
+   PROVISIONAL node 1 must be replaced with the mission OBC node in the
+   profile. Only explicitly listed ingress interfaces grant authority.
+
+config KFSW_AUTHORITY_IRREVERSIBLE
+ string "Other irreversible commands ingress allowlist"
+ default "shell,ground@CAN,ground@KISS,ground@ZMQ,obc@CAN"
+ help
+   Up to eight comma-separated rules, at most 159 bytes total. A rule is
+   shell, ground@INTERFACE, obc@INTERFACE or NODE@INTERFACE (decimal NODE).
+   Interface names match exactly and have at most 15 bytes. Empty denies
+   all. Malformed rules deny the entire class. Default ground links are
+   PROVISIONAL CAN, KISS and ZMQ; OBC is CAN only. LOOP is refused.
+   Bench exceptions must be explicit profile configuration, e.g. 30@LOOP.
+   No runtime override exists. Packet authentication remains separate.
+
+config KFSW_AUTHORITY_ACTIVATION
+ string "Image activation ingress allowlist"
+ default "shell,ground@CAN,ground@KISS,ground@ZMQ,obc@CAN"
+ help
+   Up to eight comma-separated rules, at most 159 bytes total. A rule is
+   shell, ground@INTERFACE, obc@INTERFACE or NODE@INTERFACE (decimal NODE).
+   Interface names match exactly and have at most 15 bytes. Empty denies
+   all. Malformed rules deny the entire class. Default ground links are
+   PROVISIONAL CAN, KISS and ZMQ; OBC is CAN only. LOOP is refused.
+   Bench exceptions must be explicit profile configuration, e.g. 30@LOOP.
+   No runtime override exists. Packet authentication remains separate.
+
+config KFSW_AUTHORITY_TABLE
+ string "Table adoption ingress allowlist"
+ default "shell,ground@CAN,ground@KISS,ground@ZMQ,obc@CAN"
+ help
+   Up to eight comma-separated rules, at most 159 bytes total. A rule is
+   shell, ground@INTERFACE, obc@INTERFACE or NODE@INTERFACE (decimal NODE).
+   Interface names match exactly and have at most 15 bytes. Empty denies
+   all. Malformed rules deny the entire class. Default ground links are
+   PROVISIONAL CAN, KISS and ZMQ; OBC is CAN only. LOOP is refused.
+   Bench exceptions must be explicit profile configuration, e.g. 30@LOOP.
+   No runtime override exists. Packet authentication remains separate.
+
+endmenu
