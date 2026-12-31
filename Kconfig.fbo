@@ -63,11 +63,11 @@ config KFSW_FBO_SCHEDULE_PERSIST
 	depends on KFSW_FBO
 	default y
 	help
-	  Save the queue to /kfsw/fbo-schedule.dat on every change, and read it
-	  back at boot. An absolute entry is saved as running before its
+	  Save the absolute entries to /kfsw/fbo-schedule.dat when one changes,
+	  and read them back at boot. An absolute entry is saved as running before its
 	  command runs, so a reset never releases it twice; a change to one that
 	  cannot be saved is refused. PROVISIONAL policy for what
-	  a reset does: a waiting relative entry is dropped and reported; a
+	  a reset does: a relative entry is never saved, so it is gone; a
 	  waiting absolute entry runs if it is no more than the latency buffer
 	  late and reports overdue otherwise; a running entry is failed with its
 	  outcome unknown. Without this a reset clears the queue.

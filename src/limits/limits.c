@@ -44,6 +44,7 @@
 #endif
 
 #define LIMITS_RELEASE_DELAY_S 1U
+#define LIMITS_REPEAT_MS ((int64_t)CONFIG_KFSW_LIMITS_REPEAT_S * MSEC_PER_SEC)
 
 BUILD_ASSERT((CONFIG_KFSW_LIMITS_INTERVAL_MS == 0) ||
 		     ((CONFIG_KFSW_LIMITS_INTERVAL_MS >= KFSW_LIMITS_INTERVAL_MIN_MS) &&
@@ -677,8 +678,14 @@ static void apply_reading(struct kfsw_limits_rule *rule, const struct kfsw_param
 	if (rule->streak < UINT8_MAX) {
 		rule->streak++;
 	}
-	if (!rule->latched && (rule->streak >= rule->dwell)) {
+	int64_t now = (int64_t)kfsw_time_monotonic_ms();
+
+	/* A value that sits on its bound crosses it on every other sweep. */
+	if (!rule->latched && (rule->streak >= rule->dwell) && (now >= rule->not_before_ms)) {
 		rule->latched = release(rule);
+		if (rule->latched) {
+			rule->not_before_ms = now + LIMITS_REPEAT_MS;
+		}
 	}
 }
 

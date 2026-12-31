@@ -78,7 +78,7 @@ static char release_text[KFSW_COMMAND_MAX_ARGS][KFSW_COMMAND_MAX_TEXT_SIZE + 1U]
 
 #if CONFIG_KFSW_FBO_SCHEDULE_PERSIST
 /*
- * The saved queue: a header, one fixed-size record per occupied slot, then a
+ * The saved queue: a header, one fixed-size record per absolute entry, then a
  * CRC32 of everything before it. Big-endian throughout. It is written one
  * entry at a time, so the queue is never copied whole into RAM.
  */
@@ -312,7 +312,13 @@ static int decode(const uint8_t *in)
 	return 0;
 }
 
-/* Save the queue as it stands, with the queue lock held. */
+/* A reset ends a relative entry, so only absolute ones are worth a flash write. */
+static bool belongs_in_record(const struct slot *slot)
+{
+	return slot->used && (slot->entry.kind == KFSW_FBO_TIME_ABSOLUTE);
+}
+
+/* Save the absolute entries as they stand, with the queue lock held. */
 static int save(void)
 {
 	uint8_t header[HEADER_SIZE] = {0};
@@ -324,7 +330,7 @@ static int save(void)
 	memcpy(header, record_magic, sizeof(record_magic));
 	header[HEADER_VERSION] = RECORD_VERSION;
 	for (size_t index = 0U; index < ARRAY_SIZE(slots); index++) {
-		header[HEADER_COUNT] += slots[index].used ? 1U : 0U;
+		header[HEADER_COUNT] += belongs_in_record(&slots[index]) ? 1U : 0U;
 	}
 	sys_put_be16(RECORD_ENTRY_SIZE, &header[HEADER_ENTRY_SIZE]);
 
@@ -333,7 +339,7 @@ static int save(void)
 		crc = crc32_ieee(header, sizeof(header));
 		result = kfsw_snapshot_append(&file, header, sizeof(header));
 		for (size_t index = 0U; (result == 0) && (index < ARRAY_SIZE(slots)); index++) {
-			if (!slots[index].used) {
+			if (!belongs_in_record(&slots[index])) {
 				continue;
 			}
 			encode(&slots[index], record_entry);
@@ -444,7 +450,9 @@ static bool settle_after_reset(void)
 			changed = true;
 		} else if ((entry->status == KFSW_FBO_ENTRY_SCHEDULED) &&
 			   (entry->kind == KFSW_FBO_TIME_RELATIVE)) {
-			/* Its deadline was on the monotonic clock the reset started again. */
+			/* Older firmware saved these too. The deadline was on the
+			 * monotonic clock the reset started again.
+			 */
 			entry->status = KFSW_FBO_ENTRY_DROPPED;
 			entry->result = -EINTR;
 			kfsw_log_warning("FBO: relative entry %u dropped at reset",
@@ -481,14 +489,12 @@ static int save(void)
 
 /*
  * Only an absolute entry is ever released from a saved record, so only a
- * change to one has to be saved before it takes effect. A relative entry is
- * dropped by a reset anyway, and keeps working in RAM when storage fails.
+ * change to one is saved, before it takes effect. A relative entry lives in
+ * RAM: it needs no storage, and one that repeats does not wear it.
  */
 static int save_for(const struct slot *slot)
 {
-	int result = save();
-
-	return (slot->entry.kind == KFSW_FBO_TIME_ABSOLUTE) ? result : 0;
+	return (slot->entry.kind == KFSW_FBO_TIME_ABSOLUTE) ? save() : 0;
 }
 
 static uint32_t latency_floor_s(void)
@@ -640,6 +646,11 @@ int kfsw_fbo_schedule_add(enum kfsw_fbo_time_kind kind, int64_t when, uint16_t n
 	}
 	target->used = true;
 	outcome = save_for(target);
+	if ((kind == KFSW_FBO_TIME_RELATIVE) && replaced.used &&
+	    (replaced.entry.kind == KFSW_FBO_TIME_ABSOLUTE)) {
+		/* Best effort: only a finished result would come back. */
+		(void)save();
+	}
 	if (outcome != 0) {
 		*target = replaced;
 		goto refused;
@@ -686,6 +697,7 @@ int kfsw_fbo_schedule_cancel(uint16_t index)
 int kfsw_fbo_schedule_clear(void)
 {
 	bool dropping[ARRAY_SIZE(slots)] = {false};
+	bool absolute = false;
 	bool absolute_waiting = false;
 	int dropped = 0;
 	int outcome;
@@ -696,13 +708,14 @@ int kfsw_fbo_schedule_clear(void)
 		if (!slots[index].used || (slots[index].entry.status == KFSW_FBO_ENTRY_RUNNING)) {
 			continue;
 		}
+		absolute |= slots[index].entry.kind == KFSW_FBO_TIME_ABSOLUTE;
 		absolute_waiting |= (slots[index].entry.kind == KFSW_FBO_TIME_ABSOLUTE) &&
 				    (slots[index].entry.status == KFSW_FBO_ENTRY_SCHEDULED);
 		slots[index].used = false;
 		dropping[index] = true;
 		dropped++;
 	}
-	outcome = (dropped > 0) ? save() : 0;
+	outcome = absolute ? save() : 0;
 	if (!absolute_waiting) {
 		outcome = 0;
 	}
@@ -976,6 +989,11 @@ static void release(const struct slot *selected)
 	 */
 	outcome = release_budget_ms(&window.command, false);
 	if (outcome >= 0) {
+		/* Recorded first, so a command that never returns leaves a trace.
+		 * If the window closes during admission, no command ran: an overdue
+		 * event follows, or the entry waits and is released again.
+		 */
+		kfsw_fbo_note(KFSW_FBO_EVENT_RELEASED, KFSW_EVENT_INFO, (uint16_t)index);
 		outcome = invoke(entry, &result, &window.command);
 	}
 	/* A handler can itself return -ETIME. Only a pre-dispatch check can
@@ -985,7 +1003,7 @@ static void release(const struct slot *selected)
 		k_mutex_lock(&queue_lock, K_FOREVER);
 		if (window.due) {
 			mark_overdue(&slots[index], window.lateness_ms);
-			(void)save();
+			(void)save_for(&slots[index]);
 		} else {
 			/* No command ran. Wait again if UTC was lost or stepped back. */
 			(void)save_release(&slots[index], KFSW_FBO_ENTRY_SCHEDULED, 0);
@@ -993,7 +1011,6 @@ static void release(const struct slot *selected)
 		k_mutex_unlock(&queue_lock);
 		return;
 	}
-	kfsw_fbo_note(KFSW_FBO_EVENT_RELEASED, KFSW_EVENT_INFO, (uint16_t)index);
 
 	k_mutex_lock(&queue_lock, K_FOREVER);
 	slots[index].entry.released_utc = window.utc;
@@ -1012,7 +1029,7 @@ static void release(const struct slot *selected)
 		finish(&slots[index], KFSW_FBO_ENTRY_COMPLETED);
 	}
 	/* Best effort: if this is lost, a reset reports the entry as cut short. */
-	(void)save();
+	(void)save_for(&slots[index]);
 	k_mutex_unlock(&queue_lock);
 	if (failed) {
 		kfsw_log_error("FBO: entry %u released %.*s and failed (%d)", (unsigned int)index,
@@ -1096,7 +1113,7 @@ static void sweep(void)
 			}
 			if (lateness > (int64_t)latency * MSEC_PER_SEC) {
 				mark_overdue(slot, lateness);
-				marked = true;
+				marked |= slot->entry.kind == KFSW_FBO_TIME_ABSOLUTE;
 				continue;
 			}
 			if (!commands_ready) {
@@ -1117,14 +1134,15 @@ static void sweep(void)
 				earliest = lateness;
 			}
 		}
+		/* The RUNNING record of an absolute entry saves the overdue marks too. */
+		if (marked && ((candidate == ARRAY_SIZE(slots)) ||
+			       (slots[candidate].entry.kind == KFSW_FBO_TIME_RELATIVE))) {
+			(void)save();
+		}
 		if (candidate == ARRAY_SIZE(slots)) {
-			if (marked) {
-				(void)save();
-			}
 			k_mutex_unlock(&queue_lock);
 			return;
 		}
-		/* The RUNNING record also saves any overdue marks from this pass. */
 		increment(&releases);
 		bool saved =
 			save_release(&slots[candidate], KFSW_FBO_ENTRY_RUNNING, utc_ok ? utc : 0);

@@ -99,6 +99,15 @@ config KFSW_LIMITS_INTERVAL_MS
 	  A nonzero value must be at least 100 ms. The limits_interval_ms
 	  parameter changes it at run time.
 
+config KFSW_LIMITS_REPEAT_S
+	int "Shortest time between two releases of one rule, in seconds"
+	range 1 3600
+	default 60
+	help
+	  A value that sits on its bound crosses it again and again. A rule that
+	  released less than this ago waits, and releases when the time is over
+	  if the comparison still holds. Loading a file ends the wait.
+
 config KFSW_LIMITS_STACK_SIZE
 	int "Limits workqueue stack size"
 	default 2560

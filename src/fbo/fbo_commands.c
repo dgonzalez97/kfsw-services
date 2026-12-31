@@ -108,6 +108,26 @@ static int command_fbo_run(const struct kfsw_command_arg *args, size_t count,
 	return 0;
 }
 
+/* The registry has checked the PIN. */
+static int command_fbo_stop(const struct kfsw_command_arg *args, size_t count,
+			    const struct kfsw_command_source *source,
+			    struct kfsw_command_result *result)
+{
+	struct kfsw_fbo_status status;
+
+	ARG_UNUSED(args);
+	ARG_UNUSED(count);
+	ARG_UNUSED(source);
+
+	(void)kfsw_fbo_get_status(&status);
+	(void)kfsw_fbo_stop();
+	result->status = KFSW_COMMAND_OK;
+	(void)snprintf(result->detail, sizeof(result->detail), "%s%s",
+		       status.running ? "stopping=" : "running=no",
+		       status.running ? status.name : "");
+	return 0;
+}
+
 static int command_sched_add(const struct kfsw_command_arg *args, size_t count,
 			     const struct kfsw_command_source *source,
 			     struct kfsw_command_result *result)
@@ -232,6 +252,17 @@ static const struct kfsw_command_definition fbo_commands[] = {
 		.help = "Empty the queue; a release in flight finishes.",
 		.flags = KFSW_COMMAND_FLAG_MUTATING,
 		.handler = command_sched_clear,
+	},
+	{
+		.id = KFSW_COMMAND_ID_FBO_STOP,
+		.name = "fbo_stop",
+		.help = "Stop the running procedure: fbo_stop <pin>.",
+		.flags = KFSW_COMMAND_FLAG_MUTATING | KFSW_COMMAND_FLAG_IRREVERSIBLE |
+			 KFSW_COMMAND_FLAG_PIN | KFSW_COMMAND_FLAG_NO_WAIT,
+		.authority = KFSW_AUTHORITY_ACTIVATION,
+		.arg_count = 1U,
+		.arg_types = run_args,
+		.handler = command_fbo_stop,
 	},
 };
 

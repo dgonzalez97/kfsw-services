@@ -15,6 +15,12 @@
 
 #include <kfsw/comms/csp.h>
 
+#if CONFIG_KFSW_HEALTH
+#include <kfsw/services/health.h>
+#define KFSW_LOG_MODULE KFSW_LOG_MODULE_COMMAND
+#include <kfsw/services/log.h>
+#endif
+
 #include "command_admission.h"
 #include "command_internal.h"
 #if CONFIG_KFSW_COMMAND_RETRY
@@ -33,6 +39,42 @@ static csp_socket_t command_socket;
 static atomic_t server_started;
 static bool thread_started;
 
+#if CONFIG_KFSW_HEALTH
+#if defined(CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS) && CONFIG_KFSW_HK
+/* The slowest handler: hk_define waits 20 s for another definition, then lists
+ * the parameters of up to ten nodes.
+ */
+BUILD_ASSERT(CONFIG_KFSW_COMMAND_HEALTH_DEADLINE_MS >
+		     20000 + 10 * CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS,
+	     "Raise KFSW_COMMAND_HEALTH_DEADLINE_MS with KFSW_PARAM_LIST_TIMEOUT_MS");
+#endif
+
+static uint8_t health_handle;
+static bool health_watching;
+
+/* A full table must not cost the node its commands. */
+static void watch_server(void)
+{
+	int result = kfsw_health_register("command", CONFIG_KFSW_COMMAND_HEALTH_DEADLINE_MS,
+					  &health_handle);
+
+	health_watching = result == 0;
+	if (result != 0) {
+		kfsw_log_warning("Command server is not watched by health: %d", result);
+	}
+}
+#endif
+
+/* Between any two of these there is one bounded wait or one handler. */
+static void report_progress(void)
+{
+#if CONFIG_KFSW_HEALTH
+	if (health_watching) {
+		(void)kfsw_health_report(health_handle);
+	}
+#endif
+}
+
 static void send_result(csp_conn_t *connection, const struct kfsw_command_message *request,
 			uint64_t token, const struct kfsw_command_result *result)
 {
@@ -50,6 +92,7 @@ static void send_result(csp_conn_t *connection, const struct kfsw_command_messag
 	size_t detail_size;
 	size_t encoded_size;
 
+	report_progress();
 	detail_size = strnlen(result->detail, sizeof(result->detail));
 	message.payload_size = (uint16_t)detail_size;
 	message.payload = (const uint8_t *)result->detail;
@@ -86,6 +129,7 @@ static void serve_request(csp_conn_t *connection, uint16_t source_node)
 	if (packet == NULL) {
 		return;
 	}
+	report_progress();
 
 	source.interface = kfsw_csp_packet_ingress(packet);
 	source.authenticated = (packet->id.flags & CSP_FHMAC) != 0U;
@@ -145,6 +189,7 @@ static void command_server(void *arg1, void *arg2, void *arg3)
 	for (;;) {
 		csp_conn_t *connection;
 
+		report_progress();
 		if (atomic_get(&server_started) == 0) {
 			k_sleep(K_MSEC(KFSW_COMMAND_POLL_MS));
 			continue;
@@ -194,6 +239,9 @@ int kfsw_command_server_start(void)
 	}
 	atomic_set(&server_started, 1);
 	if (!thread_started) {
+#if CONFIG_KFSW_HEALTH
+		watch_server();
+#endif
 		k_thread_start(kfsw_command_server_thread);
 		thread_started = true;
 	}

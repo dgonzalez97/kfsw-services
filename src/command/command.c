@@ -114,6 +114,10 @@ static int validate_definition(const struct kfsw_command_definition *definition)
 	    ((definition->flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) != 0U)) {
 		return -EINVAL;
 	}
+	if ((definition->flags & (KFSW_COMMAND_FLAG_NO_WAIT | KFSW_COMMAND_FLAG_PIN)) ==
+	    KFSW_COMMAND_FLAG_NO_WAIT) {
+		return -EINVAL;
+	}
 	if ((definition->flags & KFSW_COMMAND_FLAG_PIN) != 0U &&
 	    (definition->arg_count == 0U || definition->arg_types[0] != KFSW_COMMAND_TYPE_TEXT)) {
 		return -EINVAL;
@@ -388,7 +392,9 @@ int kfsw_command_admission_lock(struct k_mutex *mutex, k_timeout_t wait,
  * An invocation from outside the claim holder takes precedence over the
  * holder's sequence: it is served as soon as the handler in flight returns,
  * never after the whole sequence. A holder that cannot survive that claims
- * exclusively and the invocation is refused instead.
+ * exclusively and the invocation is refused instead. A PIN command, whose PIN
+ * is checked before this, is never refused: the ground must be able to stop the
+ * holder or restart the node.
  */
 static int check_claim(const struct kfsw_command_definition *definition,
 		       struct kfsw_command_result *result, bool *shared,
@@ -403,7 +409,8 @@ static int check_claim(const struct kfsw_command_definition *definition,
 	if (kfsw_command_budget_ms(window, false) < 0) {
 		outcome = -ETIME;
 	} else if (claim.held && (claim.owner != k_current_get())) {
-		if (claim.mode == KFSW_COMMAND_CLAIM_EXCLUSIVE) {
+		if (claim.mode == KFSW_COMMAND_CLAIM_EXCLUSIVE &&
+		    (definition->flags & KFSW_COMMAND_FLAG_PIN) == 0U) {
 			if (claim.refusals < UINT32_MAX) {
 				claim.refusals++;
 			}
@@ -484,8 +491,9 @@ static int dispatch(const char *name, uint16_t id, const struct kfsw_command_arg
 	int admission;
 	int handler_result;
 	bool shared = false;
+	bool waits;
 	const struct kfsw_command_definition *definition;
-	const struct kfsw_command_definition *previous;
+	const struct kfsw_command_definition *previous = NULL;
 
 	memset(result, 0, sizeof(*result));
 	if (!kfsw_command_is_initialized()) {
@@ -511,13 +519,16 @@ static int dispatch(const char *name, uint16_t id, const struct kfsw_command_arg
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
 		return -EACCES;
 	}
+	waits = (definition->flags & KFSW_COMMAND_FLAG_NO_WAIT) == 0U;
 	admission = check_claim(definition, result, NULL, window);
 	if (admission != 0) {
 		goto refused;
 	}
 
-	admission = kfsw_command_admission_lock(&command_lock,
-						K_MSEC(CONFIG_KFSW_COMMAND_ADMISSION_MS), window);
+	if (waits) {
+		admission = kfsw_command_admission_lock(
+			&command_lock, K_MSEC(CONFIG_KFSW_COMMAND_ADMISSION_MS), window);
+	}
 	if (admission != 0) {
 		const struct kfsw_command_definition *running = atomic_ptr_get(&running_command);
 
@@ -534,19 +545,26 @@ static int dispatch(const char *name, uint16_t id, const struct kfsw_command_arg
 		admission = -ETIME;
 	}
 	if (admission != 0) {
-		k_mutex_unlock(&command_lock);
+		if (waits) {
+			k_mutex_unlock(&command_lock);
+		}
 		goto refused;
 	}
-	/* command_lock serializes writers and excludes a new claim. Readers
-	 * can inspect the counter concurrently under claim_lock.
+	/* command_lock serializes writers and excludes a new claim, except for a
+	 * NO_WAIT command. Readers can inspect the counter under claim_lock.
 	 */
 	if (shared && (uint32_t)atomic_get(&claim.intrusions) < UINT32_MAX) {
 		(void)atomic_inc(&claim.intrusions);
 	}
-	previous = atomic_ptr_set(&running_command, (void *)definition);
+	/* A NO_WAIT command leaves the name of the handler it runs beside. */
+	if (waits) {
+		previous = atomic_ptr_set(&running_command, (void *)definition);
+	}
 	handler_result = definition->handler(args, arg_count, source, result);
-	(void)atomic_ptr_set(&running_command, (void *)previous);
-	k_mutex_unlock(&command_lock);
+	if (waits) {
+		(void)atomic_ptr_set(&running_command, (void *)previous);
+		k_mutex_unlock(&command_lock);
+	}
 
 	/* Use FAILED when a handler returns an error without setting a status. */
 	if ((handler_result != 0) && (result->status == KFSW_COMMAND_OK)) {

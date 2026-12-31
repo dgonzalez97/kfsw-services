@@ -76,6 +76,20 @@ config KFSW_COMMAND_SERVER_PRIORITY
 	int "Command server thread priority"
 	default 2
 
+config KFSW_COMMAND_HEALTH_DEADLINE_MS
+	int "Longest silence of the command server in milliseconds"
+	depends on KFSW_HEALTH
+	range 130000 3600000
+	default 180000
+	help
+	  The command server is watched by health as "command". It reports
+	  before it waits for a request, before the handler and before the
+	  reply. A handler that never returns misses this deadline, and the
+	  watchdog resets the node. Keep it above the longest legal wait:
+	  120 s for the request (KFSW_COMMAND_TIMEOUT_MS at its maximum),
+	  60 s for the reply over RDP, and about 100 s for hk_define with ten
+	  entries on slow nodes (KFSW_PARAM_LIST_TIMEOUT_MS each).
+
 endif # KFSW_COMMAND_CSP
 
 endif # KFSW_COMMAND

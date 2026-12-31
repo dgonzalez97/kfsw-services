@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <kfsw/services/event_ids.h>
 
+#include <kfsw/services/command.h>
 #include <kfsw/services/fbo.h>
 #include <kfsw/services/parameter.h>
 
@@ -39,12 +40,16 @@ extern "C" {
  * force, so a rule set is never half loaded.
  *
  * A rule fires once per crossing. It latches when its action is released and
- * re-arms on the first sweep that finds the comparison false. The action goes
+ * re-arms on the first sweep that finds the comparison false. Two releases of
+ * one rule are at least KFSW_LIMITS_REPEAT_S apart. The action goes
  * through kfsw_fbo_schedule_add(), so the release is recorded, may target
  * another node, and has no execution path of its own.
  *
  * @{
  */
+
+/** Command `limits_load <pin> <file>`: replace the rules with those of a file. */
+#define KFSW_COMMAND_ID_LIMITS_LOAD 25U
 
 /** Table 40: the counters of this service and its two switches. */
 #define KFSW_LIMITS_PARAM_TABLE_ID 40U
@@ -100,6 +105,8 @@ struct kfsw_limits_rule {
 	uint8_t streak;
 	/** The rule has fired and the comparison has not yet gone false. */
 	bool latched;
+	/** Monotonic milliseconds before which the rule may not release again. */
+	int64_t not_before_ms;
 	/** Node the action is released on; 0 is this node. */
 	uint16_t node;
 	/** The action: a registered command and its arguments. */
@@ -157,7 +164,7 @@ int kfsw_limits_init(void);
  * @brief Replace the rule set with the rules in a file.
  *
  * @param name File under the rule directory, without a path.
- * @retval 0 The file was loaded; the streaks and latches of every rule restart.
+ * @retval 0 The file was loaded; the streak, latch and wait of every rule restart.
  * @retval -EINVAL @p name is NULL, empty, too long or has a path, or a line of
  *         the file is bad. The previous set stays in force and the line is in
  *         kfsw_limits_get_status().
@@ -198,6 +205,9 @@ extern uint32_t kfsw_limits_interval_ms;
 
 /** Parameter table of this service. */
 extern const struct kfsw_param_definition_set kfsw_limits_param_definitions;
+
+/** Command of this service. Registered by the application alongside its own set. */
+extern const struct kfsw_command_definition_set kfsw_limits_command_definitions;
 
 /** @} */
 

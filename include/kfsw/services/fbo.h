@@ -22,6 +22,7 @@ struct kfsw_command_definition_set;
 #define KFSW_COMMAND_ID_FBO_SCHED_ADD 21U
 #define KFSW_COMMAND_ID_FBO_SCHED_CANCEL 22U
 #define KFSW_COMMAND_ID_FBO_SCHED_CLEAR 23U
+#define KFSW_COMMAND_ID_FBO_STOP 26U
 
 /** Longest procedure name, including the terminator. */
 #define KFSW_FBO_NAME_MAX 32U
@@ -40,7 +41,8 @@ struct kfsw_command_definition_set;
  *  and the step it ran underneath is counted and recorded. A procedure that
  *  cannot survive that protects itself with a `concurrency exclusive` line,
  *  and from there a command from anywhere else is refused, naming the running
- *  procedure, until a `concurrency shared` line or the end of the run.
+ *  procedure, until a `concurrency shared` line or the end of the run. A command
+ *  with the right PIN is served even then, and `fbo_stop <pin>` ends the run.
  *
  *  @{
  */
@@ -132,12 +134,12 @@ int kfsw_fbo_get_status(struct kfsw_fbo_status *status);
  *  can finish later. Losing UTC or stepping back before the due time defers
  *  an absolute entry only while no execution request has been sent.
  *
- *  With CONFIG_KFSW_FBO_SCHEDULE_PERSIST the queue is saved on every change
- *  and read back at boot. A change to an absolute entry is saved before it
+ *  With CONFIG_KFSW_FBO_SCHEDULE_PERSIST the absolute entries are saved on
+ *  every change and read back at boot. A change to an absolute entry is saved before it
  *  takes effect, and its release is saved as running before the command runs,
  *  so a reset never releases an entry twice. What a reset does to each entry is a PROVISIONAL
- *  policy: a scheduled relative entry is dropped, because its deadline was on
- *  the monotonic clock the reset started again; a scheduled absolute entry
+ *  policy: a relative entry is never saved, so it is gone, because its deadline was
+ *  on the monotonic clock the reset started again; a scheduled absolute entry
  *  waits as before, runs if it is no more than the latency buffer late, and is
  *  overdue otherwise; an entry that was running is failed with its outcome
  *  unknown. Without persistence a reset clears the queue.
@@ -188,7 +190,7 @@ enum kfsw_fbo_entry_status {
 	KFSW_FBO_ENTRY_OVERDUE = 4,
 	/** Cancelled before it was released. */
 	KFSW_FBO_ENTRY_CANCELLED = 5,
-	/** A relative entry still waiting when the node reset; never released. */
+	/** A relative entry in a record of older firmware; never released. */
 	KFSW_FBO_ENTRY_DROPPED = 6,
 };
 

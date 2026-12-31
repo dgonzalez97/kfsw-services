@@ -33,6 +33,10 @@ static bool restore_pending;
 static uint64_t pending_revision;
 #endif
 static K_MUTEX_DEFINE(config_lock);
+/* A definition reads remote nodes while it holds config_lock. The command server
+ * may wait here, and health watches it.
+ */
+#define CONFIG_WAIT K_SECONDS(20)
 static K_MUTEX_DEFINE(init_lock);
 
 K_MUTEX_DEFINE(hk_lock);
@@ -847,7 +851,9 @@ int kfsw_hk_config_begin(void)
 	if (!kfsw_hk_is_ready()) {
 		return -EACCES;
 	}
-	k_mutex_lock(&config_lock, K_FOREVER);
+	if (k_mutex_lock(&config_lock, CONFIG_WAIT) != 0) {
+		return -EBUSY;
+	}
 	if (!kfsw_hk_is_ready()) {
 		k_mutex_unlock(&config_lock);
 		return -EACCES;
