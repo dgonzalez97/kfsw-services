@@ -39,6 +39,10 @@ endif()
 if(NOT CONFIG_KFSW_NODE_PIN MATCHES "^[0-9][0-9][0-9][0-9]$" OR CONFIG_KFSW_NODE_PIN STREQUAL "0000")
     message(FATAL_ERROR "CONFIG_KFSW_NODE_PIN must be four digits and not 0000")
 endif()
+if(CONFIG_KFSW_NODE_PIN STREQUAL "1234" AND NOT CONFIG_ZTEST)
+    message(WARNING "The PIN of this node is the default 1234. Set your own with "
+        "CONFIG_KFSW_NODE_PIN, the same in the flight image and in Golden.")
+endif()
 
 # Image version from git describe of the k-fsw repository. The fallback keeps
 # a source tarball buildable.

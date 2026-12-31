@@ -1212,8 +1212,11 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 			total = offered;
 			crc = fingerprint;
 		}
+		if (total > CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE) {
+			result = -ENOSPC;
+		}
 		if (sys_get_be16(&packet->data[2]) != index || offered != total ||
-		    fingerprint != crc || total > CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE) {
+		    fingerprint != crc || result == -ENOSPC) {
 			csp_buffer_free(packet);
 			break;
 		}
