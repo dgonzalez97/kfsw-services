@@ -323,7 +323,7 @@ static const struct kfsw_param_definition boot_param_definitions[] = {
 		.type = KFSW_PARAM_U8,
 		.flags = KFSW_PARAM_FLAG_READ_ONLY,
 		.name = "last_reason",
-		.description = "0 quiet, 1 commanded, 2 brownout, 3 fatal, 4 starved, 5 unknown",
+		.description = "1 commanded, 2 brownout, 3 fatal, 4 starved, 5 unknown, 6 gndwdt",
 		.value = &boot_last_reason,
 		.sample = sample_last_reason,
 	},

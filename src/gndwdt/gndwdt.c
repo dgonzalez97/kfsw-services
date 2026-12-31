@@ -12,6 +12,9 @@
 #include <csp/csp_iflist.h>
 #endif
 
+#if CONFIG_KFSW_LASTWORDS
+#include <kfsw/platform/lastwords.h>
+#endif
 #include <kfsw/platform/time.h>
 #include <kfsw/services/gndwdt.h>
 #define KFSW_LOG_MODULE KFSW_LOG_MODULE_GNDWDT
@@ -320,6 +323,10 @@ static void gndwdt_reset_handler(struct k_work *work)
 		return;
 	}
 	reset_committed = true;
+#if CONFIG_KFSW_LASTWORDS
+	kfsw_lastwords_write(KFSW_LASTWORDS_GNDWDT, timeout_s, (uint32_t)kfsw_time_monotonic_ms(),
+			     0U);
+#endif
 	k_mutex_unlock(&gndwdt_lock);
 	sys_reboot(SYS_REBOOT_COLD);
 }
