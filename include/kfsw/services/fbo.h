@@ -22,6 +22,7 @@ struct kfsw_command_definition_set;
 #define KFSW_COMMAND_ID_FBO_SCHED_ADD 21U
 #define KFSW_COMMAND_ID_FBO_SCHED_CANCEL 22U
 #define KFSW_COMMAND_ID_FBO_SCHED_CLEAR 23U
+#define KFSW_COMMAND_ID_FBO_STOP 26U
 
 /** Longest procedure name, including the terminator. */
 #define KFSW_FBO_NAME_MAX 32U
@@ -40,7 +41,8 @@ struct kfsw_command_definition_set;
  *  and the step it ran underneath is counted and recorded. A procedure that
  *  cannot survive that protects itself with a `concurrency exclusive` line,
  *  and from there a command from anywhere else is refused, naming the running
- *  procedure, until a `concurrency shared` line or the end of the run.
+ *  procedure, until a `concurrency shared` line or the end of the run. A command
+ *  with the right PIN is served even then, and `fbo_stop <pin>` ends the run.
  *
  *  @{
  */

@@ -103,6 +103,10 @@ enum kfsw_command_event {
 /** With IRREVERSIBLE: the first argument is this node's PIN, as text. It is
  * checked before the handler runs, whatever the sender's node or link. */
 #define KFSW_COMMAND_FLAG_PIN BIT(2)
+/** Runs beside another handler instead of waiting for it, so a handler that
+ * never returns cannot hold it back. The handler must be short and share no
+ * state without its own lock. Needs KFSW_COMMAND_FLAG_PIN. */
+#define KFSW_COMMAND_FLAG_NO_WAIT BIT(3)
 
 /** Longest claim owner name, including the terminator. */
 #define KFSW_COMMAND_CLAIM_NAME_MAX 32U
@@ -293,7 +297,8 @@ int kfsw_command_invoke_id(uint16_t id, const struct kfsw_command_arg *args, siz
  * The calling thread becomes the holder. Its own invocations are unaffected;
  * an invocation from any other thread is served and counted in @ref
  * kfsw_command_claim_state::intrusions when the mode is shared, and refused
- * with KFSW_COMMAND_BUSY naming @p owner when it is exclusive.
+ * with KFSW_COMMAND_BUSY naming @p owner when it is exclusive. A command that
+ * carries the right PIN is served and counted in both modes.
  *
  * Calling it again from the holder changes the mode and keeps the counters, so
  * a sequence can protect one part of itself.
