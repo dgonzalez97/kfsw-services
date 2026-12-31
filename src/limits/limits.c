@@ -389,6 +389,11 @@ static const char *parse_bound(const char *text, struct kfsw_limits_rule *rule)
 	if (kfsw_param_parse_text(text, &value) != 0) {
 		return "bound does not fit the type of the parameter";
 	}
+	/* Nothing compares with a NaN, so the rule could never fire. */
+	if (((value.type == KFSW_PARAM_FLOAT) && isnan(value.scalar.f32)) ||
+	    ((value.type == KFSW_PARAM_DOUBLE) && isnan(value.scalar.f64))) {
+		return "bound does not fit the type of the parameter";
+	}
 	if (is_float(value.type) &&
 	    ((rule->cmp == KFSW_LIMITS_EQ) || (rule->cmp == KFSW_LIMITS_NE))) {
 		return "equality is refused for a float parameter";
