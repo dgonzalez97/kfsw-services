@@ -254,6 +254,8 @@ static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 		return -EBADMSG;
 	}
 
+	int64_t deadline = ask_nodes ? kfsw_hk_definition_deadline() : 0;
+
 	expected = sys_get_be16(&blob[6]);
 	if (expected > ARRAY_SIZE(restored) || blob[5] != 0U) {
 		return -EBADMSG;
@@ -320,7 +322,7 @@ static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 		}
 		result = kfsw_hk_prepare_definition(report, entries, count,
 						    ask_nodes && version < 4U ? NULL : widths,
-						    &item->definition);
+						    &item->definition, deadline);
 		if (result == -ENOENT) {
 			/* Another image had this parameter. The other reports stand. */
 			kfsw_log_warning("HK: saved report %u left out", report);

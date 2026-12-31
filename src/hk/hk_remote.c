@@ -57,8 +57,9 @@ static bool match_names(const struct kfsw_param_info *info, void *context)
 	return true;
 }
 
-int kfsw_hk_collect_remote(const struct kfsw_hk_definition *report, uint16_t node,
-			   struct kfsw_hk_sample *sample, uint32_t *failures, int64_t deadline)
+int kfsw_hk_collect_remote(const struct kfsw_hk_definition *report,
+			   const struct kfsw_hk_entry *source, struct kfsw_hk_sample *sample,
+			   uint32_t *failures, int64_t deadline)
 {
 	static struct name_search search;
 	static struct kfsw_param_value values[KFSW_HK_REMOTE_WINDOW];
@@ -66,40 +67,43 @@ int kfsw_hk_collect_remote(const struct kfsw_hk_definition *report, uint16_t nod
 	int first_read_error = 0;
 	int result;
 
-	if ((report == NULL) || (sample == NULL)) {
+	if (report == NULL || source == NULL || sample == NULL || failures == NULL) {
 		return -EINVAL;
 	}
 
 	for (size_t index = 0U; index < report->entry_count; index++) {
-		if (report->entries[index].node == node) {
+		if (kfsw_hk_same_table(&report->entries[index], source)) {
 			expected++;
 		}
 	}
 
 	memset(&search, 0, sizeof(search));
 	search.report = report;
-	search.node = node;
+	search.node = source->node;
 
-	result = kfsw_param_remote_visit_until(node, match_names, &search, deadline);
+	uint8_t table = (uint8_t)(source->param_id >> 8);
+
+	result = kfsw_param_remote_visit_table_until(source->node, table, match_names, &search,
+						     deadline);
 	if (result != 0) {
 		/* No answer: the values stay zero and the sample is marked incomplete. */
-		kfsw_log_warning("HK: node %u did not list its parameters (%d)", node, result);
-		for (size_t index = 0U; index < expected; index++) {
-			(*failures)++;
-		}
+		kfsw_log_warning("HK: node %u did not list table %u (%d)", source->node, table,
+				 result);
+		*failures += (uint32_t)expected;
 		return result;
 	}
 
 	if (search.count != expected) {
-		kfsw_log_warning("HK: node %u carries %u of the %u values asked of it", node,
-				 (unsigned int)search.count, (unsigned int)expected);
+		kfsw_log_warning("HK: node %u table %u carries %u of %u requested values",
+				 source->node, table, (unsigned int)search.count,
+				 (unsigned int)expected);
 	}
 
 	for (size_t base = 0U; base < search.count; base += KFSW_HK_REMOTE_WINDOW) {
 		size_t span = MIN(search.count - base, (size_t)KFSW_HK_REMOTE_WINDOW);
 
-		result = kfsw_param_remote_get_many_until(node, &search.names[base], span, values,
-							  deadline);
+		result = kfsw_param_remote_get_many_until(source->node, &search.names[base], span,
+							  values, deadline);
 		if (result != 0) {
 			if (first_read_error == 0) {
 				first_read_error = result;
@@ -113,6 +117,19 @@ int kfsw_hk_collect_remote(const struct kfsw_hk_definition *report, uint16_t nod
 		for (size_t offset = 0U; offset < span; offset++) {
 			uint8_t index = search.indices[base + offset];
 
+			/* A concurrent cache refresh can change a name's type between
+			 * the descriptor visit and this read. Never overrun its slot.
+			 */
+			const struct kfsw_param_value *value = &values[offset];
+			size_t width = kfsw_hk_entry_width(value->type, report->widths[index]);
+
+			if (width != report->widths[index]) {
+				(*failures)++;
+				if (first_read_error == 0) {
+					first_read_error = -EMSGSIZE;
+				}
+				continue;
+			}
 			kfsw_hk_write_value(&sample->data[report->offsets[index]],
 					    report->widths[index], &values[offset]);
 		}

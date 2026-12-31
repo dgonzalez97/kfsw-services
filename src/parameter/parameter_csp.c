@@ -1080,6 +1080,8 @@ static int ask_list(uint16_t node, const uint8_t *request, uint16_t size, unsign
  * whole pool, so every descriptor is unlinked before reuse. */
 static uint16_t cached_node;
 static bool cache_complete;
+/* Nonzero when a complete single table was received, even if it was empty. */
+static uint8_t cached_table;
 static const param_t *cached[CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE];
 static size_t cached_count;
 /* Descriptors linked into the shared list so far. */
@@ -1099,6 +1101,7 @@ static void clear_remote_cache(void)
 	cached_count = 0;
 	cached_linked = 0;
 	cache_complete = false;
+	cached_table = 0U;
 	cached_node = 0;
 }
 
@@ -1170,7 +1173,8 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 	if (result != 0) {
 		return result;
 	}
-	if (!force && table == 0U && cache_complete && cached_node == node) {
+	if (!force && cached_node == node &&
+	    (cache_complete || (table != 0U && cached_table == table))) {
 		return 0;
 	}
 	if (kfsw_param_table_lock_until(deadline) != 0) {
@@ -1193,9 +1197,17 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 		sys_put_be16(index, &request[size]);
 		sys_put_be32(crc, &request[size + 2U]);
 		size += 6U;
-		result = ask_list(node, request, size, KFSW_PARAM_READ_MAX_ATTEMPTS, deadline,
-				  resend, &packet);
+		/* A legacy peer ignores v7. Reserve time for v4 only before the
+		 * first reply. Once the walk starts, never change protocol.
+		 */
+		bool probe = !force && table != 0U && index == 0U;
+
+		result = ask_list(node, request, size, probe ? 2U : KFSW_PARAM_READ_MAX_ATTEMPTS,
+				  deadline, resend, &packet);
 		if (result != 0) {
+			if (probe && result == -ETIMEDOUT) {
+				result = -ENOTSUP;
+			}
 			break;
 		}
 		result = -EBADMSG;
@@ -1213,11 +1225,8 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 			total = offered;
 			crc = fingerprint;
 		}
-		if (total > CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE) {
-			result = -ENOSPC;
-		}
 		if (sys_get_be16(&packet->data[2]) != index || offered != total ||
-		    fingerprint != crc || result == -ENOSPC) {
+		    fingerprint != crc) {
 			csp_buffer_free(packet);
 			break;
 		}
@@ -1234,6 +1243,7 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 			}
 			cached_linked = cached_count;
 			cache_complete = table == 0U;
+			cached_table = table;
 			kfsw_param_table_unlock();
 			return 0;
 		}
@@ -1241,8 +1251,13 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 
 		size = packet->length - KFSW_PARAM_LIST_REPLY_HEADER;
 		if (status != KFSW_PARAM_LIST_ITEM || index >= total ||
-		    validate_descriptor(data, size) != 0) {
+		    validate_descriptor(data, size) != 0 || (table != 0U && data[0] != table)) {
 			csp_buffer_free(packet);
+			break;
+		}
+		if (total > ARRAY_SIZE(cached)) {
+			csp_buffer_free(packet);
+			result = -ENOSPC;
 			break;
 		}
 		received_crc = crc32_ieee_update(received_crc, data, size);
@@ -1815,7 +1830,8 @@ static int find_remote_all(uint16_t node, const char *const *names, size_t count
 					 : find_remote(node, names[index], &found[index], deadline,
 						       resend);
 		}
-		if (result == -ENOSPC && pass == 0U) {
+		/* A list too large for an empty cache cannot fit on a retry. */
+		if (result == -ENOSPC && pass == 0U && cached_count != 0U) {
 			if (kfsw_param_table_lock_until(deadline) != 0) {
 				return -ETIMEDOUT;
 			}
@@ -1924,7 +1940,7 @@ static int set_remote(uint16_t node, const char *name, const struct kfsw_param_v
 }
 
 static int visit_remote(uint16_t node, uint8_t table, kfsw_param_visitor_t visitor, void *context,
-			int64_t deadline)
+			int64_t deadline, bool force)
 {
 	struct kfsw_param_info info;
 	uint16_t previous_id = 0U;
@@ -1934,7 +1950,10 @@ static int visit_remote(uint16_t node, uint8_t table, kfsw_param_visitor_t visit
 	if (visitor == NULL) {
 		return -EINVAL;
 	}
-	result = refresh_table(node, table, deadline, table != 0U, false);
+	result = refresh_table(node, table, deadline, force, false);
+	if (result == -ENOTSUP && !force && table != 0U) {
+		result = refresh_table(node, 0U, deadline, false, false);
+	}
 	if (result != 0) {
 		return result;
 	}
@@ -1952,7 +1971,8 @@ static int visit_remote(uint16_t node, uint8_t table, kfsw_param_visitor_t visit
 		for (size_t i = 0; i < cached_count; i++) {
 			const param_t *param = cached[i];
 
-			if (emitted && param->id <= previous_id) {
+			if ((table != 0U && (param->id >> 8) != table) ||
+			    (emitted && param->id <= previous_id)) {
 				continue;
 			}
 			if (next == NULL || param->id < next->id) {
@@ -2034,17 +2054,29 @@ int kfsw_param_remote_set_pin(uint16_t node, const char *name, const struct kfsw
 	return result;
 }
 
-int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, void *context,
-				  int64_t deadline)
+static int visit_until(uint16_t node, uint8_t table, kfsw_param_visitor_t visitor, void *context,
+		       int64_t deadline, bool force)
 {
 	if (remaining_ms(deadline) == 0 ||
 	    k_mutex_lock(&kfsw_param_remote_lock, K_MSEC(remaining_ms(deadline))) != 0) {
 		return -ETIMEDOUT;
 	}
-	int result = visit_remote(node, 0U, visitor, context, deadline);
+	int result = visit_remote(node, table, visitor, context, deadline, force);
 
 	k_mutex_unlock(&kfsw_param_remote_lock);
 	return result;
+}
+
+int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, void *context,
+				  int64_t deadline)
+{
+	return visit_until(node, 0U, visitor, context, deadline, false);
+}
+
+int kfsw_param_remote_visit_table_until(uint16_t node, uint8_t table, kfsw_param_visitor_t visitor,
+					void *context, int64_t deadline)
+{
+	return table == 0U ? -EINVAL : visit_until(node, table, visitor, context, deadline, false);
 }
 
 int kfsw_param_remote_visit(uint16_t node, kfsw_param_visitor_t visitor, void *context)
@@ -2058,15 +2090,6 @@ int kfsw_param_remote_visit_table(uint16_t node, uint8_t table, kfsw_param_visit
 				  void *context)
 {
 	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
-	int result;
 
-	if (table == 0U) {
-		return -EINVAL;
-	}
-	if (k_mutex_lock(&kfsw_param_remote_lock, K_MSEC(remaining_ms(deadline))) != 0) {
-		return -ETIMEDOUT;
-	}
-	result = visit_remote(node, table, visitor, context, deadline);
-	k_mutex_unlock(&kfsw_param_remote_lock);
-	return result;
+	return table == 0U ? -EINVAL : visit_until(node, table, visitor, context, deadline, true);
 }
