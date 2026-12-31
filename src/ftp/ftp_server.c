@@ -276,6 +276,10 @@ static int open_upload(struct kfsw_ftp_transfer *transfer, const struct kfsw_ftp
 		return 0;
 	}
 #endif
+	if (transfer->pin != NULL) {
+		/* An ordinary file needs no PIN; don't guess what the sender meant. */
+		return -EBADMSG;
+	}
 	result = prepare_upload_target(transfer, (request->flags & KFSW_FTP_FLAG_RESUME) != 0U);
 	if (result != 0) {
 		return result;
@@ -284,7 +288,7 @@ static int open_upload(struct kfsw_ftp_transfer *transfer, const struct kfsw_ftp
 }
 
 static int serve_put(struct kfsw_ftp_link *link, const struct kfsw_ftp_message *request,
-		     const struct kfsw_ftp_options *options)
+		     const struct kfsw_ftp_options *options, const char *pin)
 {
 	struct kfsw_ftp_transfer transfer = {
 		.link = link,
@@ -295,6 +299,7 @@ static int serve_put(struct kfsw_ftp_link *link, const struct kfsw_ftp_message *
 		.total_size = request->total_size,
 		.crc32 = request->crc32,
 		.data_opcode = KFSW_FTP_OP_PUT_DATA,
+		.pin = pin,
 	};
 	int result = open_upload(&transfer, request);
 
@@ -445,10 +450,12 @@ static int serve_transfer_status(struct kfsw_ftp_link *link, const struct kfsw_f
 /* Extended opcodes reuse replies/data only after validating their entire payload.
  * Legacy GET/PUT layouts remain unchanged. A range uses relative data offsets.
  */
-static int decode_options(struct kfsw_ftp_message *request, struct kfsw_ftp_options *options)
+static int decode_options(struct kfsw_ftp_message *request, struct kfsw_ftp_options *options,
+			  const char **pin)
 {
 	bool upload = request->opcode == KFSW_FTP_OP_PUT_EXT_REQUEST;
-	if (request->data_size != KFSW_FTP_OPTIONS_SIZE || request->data == NULL ||
+	bool has_pin = upload && request->data_size == KFSW_FTP_OPTIONS_PIN_SIZE;
+	if ((request->data_size != KFSW_FTP_OPTIONS_SIZE && !has_pin) || request->data == NULL ||
 	    (request->flags & ~(KFSW_FTP_FLAG_RESUME | KFSW_FTP_FLAG_RANGE)) != 0U ||
 	    ((request->flags & KFSW_FTP_FLAG_RANGE) != 0U &&
 	     (request->flags & KFSW_FTP_FLAG_RESUME) != 0U)) {
@@ -463,6 +470,9 @@ static int decode_options(struct kfsw_ftp_message *request, struct kfsw_ftp_opti
 	     (request->offset != 0U || request->total_size != 0U || request->crc32 != 0U))) {
 		return -EBADMSG;
 	}
+	if (has_pin) {
+		*pin = (const char *)request->data + KFSW_FTP_OPTIONS_SIZE;
+	}
 	request->opcode = upload ? KFSW_FTP_OP_PUT_REQUEST : KFSW_FTP_OP_GET_REQUEST;
 	request->data_size = 0;
 	return 0;
@@ -471,6 +481,7 @@ static int decode_options(struct kfsw_ftp_message *request, struct kfsw_ftp_opti
 void kfsw_ftp_serve_connection(struct kfsw_ftp_link *link)
 {
 	struct kfsw_ftp_options options = {0};
+	const char *pin = NULL; /* In the frame, so valid until it is released. */
 	struct kfsw_ftp_link_frame frame;
 	int result = kfsw_ftp_link_receive(link, &frame);
 
@@ -498,7 +509,7 @@ void kfsw_ftp_serve_connection(struct kfsw_ftp_link *link)
 		uint8_t reply = frame.message.opcode == KFSW_FTP_OP_GET_EXT_REQUEST
 					? KFSW_FTP_OP_GET_RESULT
 					: KFSW_FTP_OP_PUT_RESULT;
-		if (decode_options(&frame.message, &options) != 0) {
+		if (decode_options(&frame.message, &options, &pin) != 0) {
 			kfsw_ftp_status_end(true, -EBADMSG);
 			(void)send_status(link, reply, frame.message.request_id,
 					  KFSW_FTP_STATUS_INVALID_REQUEST, 0, 0);
@@ -546,7 +557,7 @@ void kfsw_ftp_serve_connection(struct kfsw_ftp_link *link)
 		(void)serve_stat(link, &frame.message);
 		break;
 	case KFSW_FTP_OP_PUT_REQUEST:
-		(void)serve_put(link, &frame.message, &options);
+		(void)serve_put(link, &frame.message, &options, pin);
 		break;
 	case KFSW_FTP_OP_GET_REQUEST:
 		(void)serve_get(link, &frame.message, &options);

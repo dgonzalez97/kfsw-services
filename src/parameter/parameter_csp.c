@@ -273,6 +273,12 @@ static void fill_info(const param_t *param, struct kfsw_param_info *info)
 	info->read_only = (param->mask & PM_READONLY) != 0U;
 }
 
+static bool is_push(uint8_t type)
+{
+	return type == PARAM_PUSH_REQUEST || type == PARAM_PUSH_REQUEST_V2 ||
+	       type == PARAM_PUSH_REQUEST_V2_HWID;
+}
+
 static int push_allowed(csp_packet_t *packet)
 {
 	param_queue_t queue = {0};
@@ -285,12 +291,29 @@ static int push_allowed(csp_packet_t *packet)
 	union kfsw_param_scalar proposed = {0};
 	bool response;
 	bool authorized = false;
+	const char *pin = NULL;
 	const struct kfsw_command_source source = {
 		.node = packet->id.src,
 		.via_csp = true,
 		.authenticated = (packet->id.flags & CSP_FHMAC) != 0U,
 		.interface = kfsw_csp_packet_ingress(packet),
 	};
+
+	if (packet->length < 2U) {
+		return -EINVAL;
+	}
+	if (is_push(packet->data[0]) && (packet->data[1] & KFSW_PARAM_PUSH_PIN) != 0U) {
+		if (packet->length >= 2U + KFSW_AUTHORITY_PIN_SIZE) {
+			packet->length -= KFSW_AUTHORITY_PIN_SIZE;
+			pin = (const char *)&packet->data[packet->length];
+		}
+		/* Checked first, so a short or wrong PIN is told apart from a bad queue. */
+		if (kfsw_authority_check_pin(KFSW_AUTHORITY_ACTIVATION, 0U, &source, pin,
+					     KFSW_AUTHORITY_PIN_SIZE) != 0) {
+			return -EACCES;
+		}
+		authorized = true;
+	}
 
 	switch (packet->data[0]) {
 	case PARAM_PULL_RESPONSE:
@@ -383,11 +406,8 @@ static int push_allowed(csp_packet_t *packet)
 				return -EINVAL;
 			}
 			if (!authorized && (entry->info.flags & KFSW_PARAM_FLAG_ACTIVATION) != 0U) {
-				if (kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, &source) !=
-				    0) {
-					return -EACCES;
-				}
-				authorized = true;
+				return kfsw_authority_check_pin(KFSW_AUTHORITY_ACTIVATION, 0U,
+								&source, NULL, 0U);
 			}
 			if (kfsw_param_validate_entry(entry, &value) != 0) {
 				kfsw_log_warning("Remote parameter '%s' refused", param->name);
@@ -1578,7 +1598,7 @@ static int pull_remote_batch(uint16_t node, const param_t *const *params, size_t
 }
 
 static int push_remote(const param_t *param, uint16_t node, const struct kfsw_param_value *value,
-		       int64_t deadline)
+		       const char *pin, int64_t deadline)
 {
 	csp_conn_t *connection;
 	csp_packet_t *packet;
@@ -1601,6 +1621,16 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
 		return -EMSGSIZE;
 	}
 	packet->length = queue.used + 2U;
+	/* Other parameters need no PIN, so it does not travel with them. */
+	if (pin != NULL && (param->mask & KFSW_PARAM_FLAG_ACTIVATION) != 0U) {
+		if (packet->length + KFSW_AUTHORITY_PIN_SIZE > PARAM_SERVER_MTU) {
+			csp_buffer_free(packet);
+			return -EMSGSIZE;
+		}
+		packet->data[1] |= KFSW_PARAM_PUSH_PIN;
+		memcpy(&packet->data[packet->length], pin, KFSW_AUTHORITY_PIN_SIZE);
+		packet->length += KFSW_AUTHORITY_PIN_SIZE;
+	}
 
 	connection = csp_connect(CSP_PRIO_NORM, node, CONFIG_KFSW_PARAM_PORT, 0,
 				 (CSP_O_CRC32 | KFSW_CSP_AUTHENTICATED_CONNECTION));
@@ -1849,7 +1879,7 @@ static int get_many(uint16_t node, const char *const *names, size_t count,
 }
 
 static int set_remote(uint16_t node, const char *name, const struct kfsw_param_value *value,
-		      int64_t deadline)
+		      const char *pin, int64_t deadline)
 {
 	const param_t *param;
 	int result;
@@ -1878,7 +1908,7 @@ static int set_remote(uint16_t node, const char *name, const struct kfsw_param_v
 		return result;
 	}
 
-	result = push_remote(param, node, value, deadline);
+	result = push_remote(param, node, value, pin, deadline);
 	if (result == 0) {
 		if (kfsw_param_table_lock_until(deadline) != 0) {
 			return -ETIMEDOUT;
@@ -1979,12 +2009,22 @@ int kfsw_param_remote_get(uint16_t node, const char *name, struct kfsw_param_val
 
 int kfsw_param_remote_set(uint16_t node, const char *name, const struct kfsw_param_value *value)
 {
+	return kfsw_param_remote_set_pin(node, name, value, NULL);
+}
+
+int kfsw_param_remote_set_pin(uint16_t node, const char *name, const struct kfsw_param_value *value,
+			      const char *pin)
+{
+	if (pin != NULL && strlen(pin) != KFSW_AUTHORITY_PIN_SIZE) {
+		return -EINVAL;
+	}
+
 	int64_t deadline = (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS +
 			   CONFIG_KFSW_PARAM_TIMEOUT_MS;
 	if (k_mutex_lock(&kfsw_param_remote_lock, K_MSEC(remaining_ms(deadline))) != 0) {
 		return -ETIMEDOUT;
 	}
-	int result = set_remote(node, name, value, deadline);
+	int result = set_remote(node, name, value, pin, deadline);
 
 	k_mutex_unlock(&kfsw_param_remote_lock);
 	return result;

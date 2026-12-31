@@ -175,7 +175,7 @@ struct kfsw_param_table_info {
  */
 #define KFSW_PARAM_FLAG_LIVE 0x00020000UL
 
-/** Remote writes require activation authority; local writes remain permitted. */
+/** Remote writes need the PIN of this node; local writes remain permitted. */
 #define KFSW_PARAM_FLAG_ACTIVATION 0x00100000UL
 
 /** Parameter may be configured locally, but remote writes are refused. */
@@ -503,10 +503,24 @@ int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, v
  * @retval -EMSGSIZE The supplied type or size disagrees with the descriptor.
  * @retval -EBADMSG The reply was malformed.
  * @retval -EACCES The descriptor is read-only.
- * @retval -EPERM The remote node refused activation authority.
+ * @retval -EPERM The parameter is protected and the write carried no PIN.
  * @retval -ERANGE The remote node refused the value. An older node does not answer.
  */
 int kfsw_param_remote_set(uint16_t node, const char *name, const struct kfsw_param_value *value);
+
+/**
+ * Same write, quoting the PIN of the selected node. Only a write of a parameter
+ * with KFSW_PARAM_FLAG_ACTIVATION carries it. A node from v1.2.5 or earlier
+ * knows no PIN: it refuses the write or does not answer, and applies nothing.
+ * @param node Node to write to.
+ * @param name Parameter name on that node.
+ * @param value New value.
+ * @param pin Four digits, or NULL for none.
+ * @retval -EINVAL The PIN does not have four characters.
+ * @retval -EPERM The PIN is missing or wrong.
+ */
+int kfsw_param_remote_set_pin(uint16_t node, const char *name, const struct kfsw_param_value *value,
+			      const char *pin);
 
 /** Visit a node's descriptors. Copy borrowed strings before the callback returns. */
 int kfsw_param_remote_visit(uint16_t node, kfsw_param_visitor_t visitor, void *context);

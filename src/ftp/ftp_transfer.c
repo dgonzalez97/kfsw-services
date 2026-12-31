@@ -199,6 +199,12 @@ bool kfsw_ftp_path_is_firmware(const uint8_t *path, uint16_t path_size)
 	return memcmp(path, reserved, reserved_size) == 0;
 }
 
+static int check_firmware_pin(const struct kfsw_ftp_transfer *transfer)
+{
+	return kfsw_authority_check_pin(KFSW_AUTHORITY_ACTIVATION, 0U, &transfer->link->source,
+					transfer->pin, KFSW_AUTHORITY_PIN_SIZE);
+}
+
 int kfsw_ftp_transfer_open_firmware_sink(struct kfsw_ftp_transfer *transfer)
 {
 	struct kfsw_fwu_status status;
@@ -214,7 +220,7 @@ int kfsw_ftp_transfer_open_firmware_sink(struct kfsw_ftp_transfer *transfer)
 	if (transfer->link == NULL) {
 		return -EINVAL;
 	}
-	result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U, &transfer->link->source);
+	result = check_firmware_pin(transfer);
 	if (result != 0) {
 		return result;
 	}
@@ -301,8 +307,7 @@ int kfsw_ftp_transfer_finish(struct kfsw_ftp_transfer *transfer, const char *tar
 
 		/* No file was opened; the update service handles a rejected image. */
 		if (result == 0) {
-			result = kfsw_authority_check(KFSW_AUTHORITY_ACTIVATION, 0U,
-						      &transfer->link->source);
+			result = check_firmware_pin(transfer);
 			if (result == 0) {
 				result = kfsw_fwu_session_verify(&transfer->firmware_handle,
 								 &status);

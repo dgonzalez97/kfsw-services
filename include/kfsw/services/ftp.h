@@ -67,6 +67,8 @@ struct kfsw_ftp_options {
 	bool range;      /**< GET only: save exactly this range as a fresh destination. */
 	uint32_t offset;
 	uint32_t length;
+	/** PUT to the firmware path only: PIN of the target, four digits, or NULL. */
+	const char *pin;
 };
 
 /** Latest transfer on one side, retained until the next transfer or reboot.
@@ -210,7 +212,9 @@ int kfsw_ftp_remove(uint16_t node, const char *path);
  * An interrupted transfer leaves a partial file on the receiving node, and the
  * next call for the same file continues from it instead of starting again. The
  * partial is only continued when it belongs to this same content.
- * Firmware PUT requires activation authority and is not resumed. A lost final
+ * Firmware PUT needs the PIN of the node, so it goes through kfsw_ftp_put_ex(),
+ * and is not resumed. Without the PIN it returns -EACCES; a
+ * node from v1.2.5 or earlier refuses a PIN with -EBADMSG. A lost final
  * firmware receipt returns -EINPROGRESS (outcome-unknown); reconcile boot/image
  * state before a new operation. No automatic retry is performed.
  */

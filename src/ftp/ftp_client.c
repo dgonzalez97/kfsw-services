@@ -448,7 +448,7 @@ int kfsw_ftp_put_ex(uint16_t node, const char *local_path, const char *remote_pa
 		.data_opcode = KFSW_FTP_OP_PUT_DATA,
 	};
 	uint32_t started_ms;
-	uint8_t option_data[KFSW_FTP_OPTIONS_SIZE];
+	uint8_t option_data[KFSW_FTP_OPTIONS_PIN_SIZE];
 	int result;
 
 	if (transfer_result == NULL || kfsw_ftp_options_check(options, true) != 0) {
@@ -470,7 +470,12 @@ int kfsw_ftp_put_ex(uint16_t node, const char *local_path, const char *remote_pa
 		sys_put_be32(options->offset, option_data + 4);
 		sys_put_be32(options->length, option_data + 8);
 		request.data = option_data;
-		request.data_size = sizeof(option_data);
+		request.data_size = KFSW_FTP_OPTIONS_SIZE;
+		if (options->pin != NULL) {
+			memcpy(option_data + KFSW_FTP_OPTIONS_SIZE, options->pin,
+			       KFSW_AUTHORITY_PIN_SIZE);
+			request.data_size = KFSW_FTP_OPTIONS_PIN_SIZE;
+		}
 		transfer.gap_ms = options->gap_ms;
 	}
 	if (result == 0) {

@@ -15,6 +15,11 @@
  * unanswered.
  */
 #define KFSW_PARAM_PUSH_TELL 0x08U
+/* In a write: the last KFSW_AUTHORITY_PIN_SIZE bytes are the PIN of the target,
+ * after the queue and the optional hardware ID. A node without this flag reads
+ * them as a broken queue and applies nothing.
+ */
+#define KFSW_PARAM_PUSH_PIN 0x10U
 
 #define KFSW_PARAM_MAX_DEFINITIONS CONFIG_KFSW_PARAM_MAX_DEFINITIONS
 #define KFSW_PARAM_MAX_TABLES CONFIG_KFSW_PARAM_MAX_TABLES

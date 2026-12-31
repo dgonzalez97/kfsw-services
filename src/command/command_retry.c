@@ -54,14 +54,8 @@ void kfsw_command_retry_dispatch(struct kfsw_command_retry_cache *cache,
 		result->status = KFSW_COMMAND_INVALID_ARGUMENT;
 		return;
 	}
-	/* A PIN is in the arguments; it is checked once they are decoded. */
-	if (kfsw_command_is_irreversible(request->command_id, &info) &&
-	    (info.flags & KFSW_COMMAND_FLAG_PIN) == 0U &&
-	    kfsw_authority_check(info.authority, info.id, source) != 0) {
-		result->status = KFSW_COMMAND_DENIED;
-		strcpy(result->detail, "ingress authority refused");
-		return;
-	}
+	/* The PIN is in the arguments; it is checked once they are decoded. */
+	(void)kfsw_command_is_irreversible(request->command_id, &info);
 	for (size_t i = 0; i < ARRAY_SIZE(cache->entries); i++) {
 		struct kfsw_command_ticket *candidate = &cache->entries[i];
 

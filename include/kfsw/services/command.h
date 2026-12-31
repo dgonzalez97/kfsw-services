@@ -98,10 +98,10 @@ enum kfsw_command_event {
 
 /** Command flags. */
 #define KFSW_COMMAND_FLAG_MUTATING BIT(0)
-/** Irreversible effects require ingress authority before the handler runs. */
+/** Irreversible effect. Needs KFSW_COMMAND_FLAG_PIN too, or the registry refuses it. */
 #define KFSW_COMMAND_FLAG_IRREVERSIBLE BIT(1)
 /** With IRREVERSIBLE: the first argument is this node's PIN, as text. It is
- * checked before the handler runs and replaces the ingress allowlist. */
+ * checked before the handler runs, whatever the sender's node or link. */
 #define KFSW_COMMAND_FLAG_PIN BIT(2)
 
 /** Longest claim owner name, including the terminator. */
@@ -177,7 +177,7 @@ struct kfsw_command_definition {
 	/** Description shown by `cmd list`. */
 	const char *help;
 	uint32_t flags;
-	/** Policy class when IRREVERSIBLE is set; zero uses the general policy. */
+	/** Kind of action named in a refusal record when IRREVERSIBLE is set. */
 	enum kfsw_authority_class authority;
 	uint8_t arg_count;
 	/** Expected type of each argument, in order. */
@@ -197,7 +197,7 @@ struct kfsw_command_info {
 	const char *name;
 	const char *help;
 	uint32_t flags;
-	/** Policy class when IRREVERSIBLE is set; zero uses the general policy. */
+	/** Kind of action named in a refusal record when IRREVERSIBLE is set. */
 	enum kfsw_authority_class authority;
 	uint8_t arg_count;
 	/** Expected type of each argument, so a front end can convert its input. */
