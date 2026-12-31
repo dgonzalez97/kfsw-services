@@ -7,15 +7,21 @@
 
 #include <kfsw/platform/storage.h>
 #include <kfsw/services/command.h>
-#include <kfsw/services/fbo.h>
-#include <kfsw/services/ftp.h>
-#include <kfsw/services/limits.h>
 #if CONFIG_KFSW_PARAM_PERSISTENCE
 #include <kfsw/services/parameter.h>
 #endif
 #include <kfsw/services/storage_commands.h>
+#if CONFIG_KFSW_FBO
+#include <kfsw/services/fbo.h>
+#endif
+#if CONFIG_KFSW_FTP || CONFIG_KFSW_FBO || CONFIG_KFSW_LIMITS
+#include <kfsw/services/ftp.h>
+#endif
 #if CONFIG_KFSW_HK
 #include <kfsw/services/hk.h>
+#endif
+#if CONFIG_KFSW_LIMITS
+#include <kfsw/services/limits.h>
 #endif
 
 /* Services make these when they start; files cannot be uploaded without them. */
