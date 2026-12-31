@@ -12,7 +12,6 @@
 #include <kfsw/platform/time.h>
 
 #include <csp/csp.h>
-#include <csp/csp_id.h>
 
 #include <mpack/mpack.h>
 #include <param/param.h>
@@ -69,7 +68,6 @@ static param_t local_parameters[KFSW_PARAM_MAX_DEFINITIONS];
 static bool local_parameters_registered;
 static uint32_t local_list_crc;
 
-static size_t scalar_size(enum kfsw_param_type type);
 static int decode_value(mpack_reader_t *reader, const param_t *param,
 			struct kfsw_param_value *value);
 
@@ -203,75 +201,6 @@ static enum kfsw_param_type from_libparam_type(param_type_e type)
 	}
 }
 
-static size_t scalar_size(enum kfsw_param_type type)
-{
-	switch (type) {
-	case KFSW_PARAM_U8:
-	case KFSW_PARAM_I8:
-	case KFSW_PARAM_X8:
-		return sizeof(uint8_t);
-	case KFSW_PARAM_U16:
-	case KFSW_PARAM_I16:
-	case KFSW_PARAM_X16:
-		return sizeof(uint16_t);
-	case KFSW_PARAM_U32:
-	case KFSW_PARAM_I32:
-	case KFSW_PARAM_X32:
-		return sizeof(uint32_t);
-	case KFSW_PARAM_U64:
-	case KFSW_PARAM_I64:
-	case KFSW_PARAM_X64:
-		return sizeof(uint64_t);
-	case KFSW_PARAM_FLOAT:
-		return sizeof(float);
-	case KFSW_PARAM_DOUBLE:
-		return sizeof(double);
-	case KFSW_PARAM_STRING:
-	case KFSW_PARAM_DATA:
-	case KFSW_PARAM_INVALID:
-	default:
-		return 0U;
-	}
-}
-
-static int validate_scalar(const param_t *param, const struct kfsw_param_value *value)
-{
-	enum kfsw_param_type type;
-	size_t size;
-
-	if ((param == NULL) || (value == NULL)) {
-		return -EINVAL;
-	}
-
-	type = from_libparam_type((param_type_e)param->type);
-	if (type == KFSW_PARAM_DATA) {
-		/* Arrays are written whole. */
-		if ((value->type != type) || (value->size != param->array_size)) {
-			return -EMSGSIZE;
-		}
-		return 0;
-	}
-	if (type == KFSW_PARAM_STRING) {
-		if (value->type != type) {
-			return -EMSGSIZE;
-		}
-		/* size includes the terminator. */
-		if ((value->size == 0U) || (value->size > param->array_size)) {
-			return -EMSGSIZE;
-		}
-		return 0;
-	}
-
-	size = scalar_size(type);
-	if ((size == 0U) || (param->array_size != 1U)) {
-		return -ENOTSUP;
-	}
-	if ((value->type != type) || (value->size != size)) {
-		return -EMSGSIZE;
-	}
-	return 0;
-}
-
 static int read_scalar(const param_t *param, struct kfsw_param_value *value)
 {
 	enum kfsw_param_type type;
@@ -313,7 +242,7 @@ static int read_scalar(const param_t *param, struct kfsw_param_value *value)
 		return 0;
 	}
 
-	size = scalar_size(type);
+	size = kfsw_param_scalar_size(type);
 	if ((size == 0U) || (param->array_size != 1U)) {
 		return -ENOTSUP;
 	}
@@ -362,10 +291,6 @@ static int push_allowed(csp_packet_t *packet)
 		.authenticated = (packet->id.flags & CSP_FHMAC) != 0U,
 		.interface = kfsw_csp_packet_ingress(packet),
 	};
-
-	if (packet->length < 2U) {
-		return -EINVAL;
-	}
 
 	switch (packet->data[0]) {
 	case PARAM_PULL_RESPONSE:
@@ -508,6 +433,12 @@ uint32_t kfsw_param_csp_dropped_requests(void)
 	return (uint32_t)atomic_get(&value_requests_dropped);
 }
 
+static bool is_pull_request(uint8_t command)
+{
+	return command == PARAM_PULL_REQUEST || command == PARAM_PULL_REQUEST_V2 ||
+	       command == PARAM_PULL_ALL_REQUEST || command == PARAM_PULL_ALL_REQUEST_V2;
+}
+
 static void serve_values(csp_packet_t *packet)
 {
 	if (!kfsw_param_is_initialized()) {
@@ -520,10 +451,7 @@ static void serve_values(csp_packet_t *packet)
 
 	if (result == 0) {
 		/* PUSH must apply against the state its validators inspected. */
-		if (packet->data[0] == PARAM_PULL_REQUEST ||
-		    packet->data[0] == PARAM_PULL_REQUEST_V2 ||
-		    packet->data[0] == PARAM_PULL_ALL_REQUEST ||
-		    packet->data[0] == PARAM_PULL_ALL_REQUEST_V2) {
+		if (is_pull_request(packet->data[0])) {
 			kfsw_param_sample_all();
 		}
 		param_serve(packet);
@@ -538,13 +466,14 @@ static void serve_values(csp_packet_t *packet)
 	} else {
 		csp_buffer_free(packet);
 	}
+#if CONFIG_KFSW_PARAM_PERSISTENCE
+	bool save = result == 0 && kfsw_param_take_persistent_accepted() &&
+		    kfsw_param_autosave_enabled();
+#endif
 	kfsw_param_table_unlock();
 #if CONFIG_KFSW_PARAM_PERSISTENCE
-	/* A remote write of a persistent value is saved like a local one: after the
-	   table lock is released, and only when autosave is on. */
-	if (result == 0 && kfsw_param_take_persistent_accepted() && kfsw_param_autosave_enabled()) {
-		int result = kfsw_param_persist_save();
-
+	if (save) {
+		result = kfsw_param_persist_save();
 		if (result != 0) {
 			kfsw_log_warning("PARAM: remote write not saved: %d", result);
 		}
@@ -554,7 +483,12 @@ static void serve_values(csp_packet_t *packet)
 
 static void param_server_callback(csp_packet_t *packet)
 {
-	if (!kfsw_param_is_initialized() ||
+	/* libcsp verifies tagged payloads before callback delivery. Only PULL requests
+	 * may arrive unsigned in strict mode. PULL responses update the peer cache.
+	 */
+	if (!kfsw_param_is_initialized() || packet->length < 2U ||
+	    (IS_ENABLED(CONFIG_KFSW_CSP_HMAC_REQUIRE) && (packet->id.flags & CSP_FHMAC) == 0U &&
+	     !is_pull_request(packet->data[0])) ||
 	    (k_msgq_put(&value_requests, &packet, K_NO_WAIT) != 0)) {
 		atomic_inc(&value_requests_dropped);
 		csp_buffer_free(packet);
@@ -877,6 +811,9 @@ static void list_server(void *arg1, void *arg2, void *arg3)
 	}
 }
 
+BUILD_ASSERT(IN_RANGE(CONFIG_KFSW_PARAM_LIST_PRIORITY, K_HIGHEST_APPLICATION_THREAD_PRIO,
+		      K_LOWEST_APPLICATION_THREAD_PRIO),
+	     "KFSW_PARAM_LIST_PRIORITY must be an application priority");
 K_THREAD_DEFINE(kfsw_param_list_thread, CONFIG_KFSW_PARAM_LIST_STACK_SIZE, list_server, NULL, NULL,
 		NULL, CONFIG_KFSW_PARAM_LIST_PRIORITY, 0, SYS_FOREVER_MS);
 
@@ -942,13 +879,12 @@ int kfsw_param_server_start(void)
 static int validate_remote_node(uint16_t node)
 {
 	struct kfsw_csp_info csp_info;
-	const unsigned int host_bits = csp_id_get_host_bits();
 
 	(void)kfsw_csp_get_info(&csp_info);
 	if (!kfsw_param_is_initialized() || !csp_info.initialized || !csp_info.router_running) {
 		return -EACCES;
 	}
-	if ((node == csp_info.address) || (node >= (1UL << host_bits))) {
+	if (node == 0U || node == csp_info.address || node >= KFSW_CSP_BROADCAST_ADDRESS) {
 		return -EINVAL;
 	}
 	return 0;
@@ -1117,8 +1053,8 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 	uint16_t total = 0;
 	int result = validate_remote_node(node);
 
-	if (result != 0 || node == 0U) {
-		return result != 0 ? result : -EINVAL;
+	if (result != 0) {
+		return result;
 	}
 	if (!force && table == 0U && cache_complete && cached_node == node) {
 		return 0;
@@ -1326,7 +1262,7 @@ static int decode_value(mpack_reader_t *reader, const param_t *param,
 {
 	memset(value, 0, sizeof(*value));
 	value->type = from_libparam_type(param->type);
-	value->size = scalar_size(value->type);
+	value->size = kfsw_param_scalar_size(value->type);
 	if (value->size != 0U && param->array_size != 1U) {
 		return -ENOTSUP;
 	}
@@ -1405,9 +1341,10 @@ static int decode_value(mpack_reader_t *reader, const param_t *param,
 static void store_remote_value(const param_t *param, const struct kfsw_param_value *value)
 {
 	if (value->type == KFSW_PARAM_STRING) {
-		param_set_string(param, value->text, value->size);
+		/* libparam adds the terminator itself. */
+		param_set_string(param, value->text, (int)(value->size - 1U));
 	} else if (value->type == KFSW_PARAM_DATA) {
-		param_set_data(param, value->bytes, value->size);
+		param_set_data(param, value->bytes, (int)value->size);
 	} else {
 		param_set(param, 0, (void *)&value->scalar);
 	}
@@ -1583,17 +1520,21 @@ static int push_remote(const param_t *param, uint16_t node, const struct kfsw_pa
 
 	packet = remaining == 0 ? NULL : csp_read(connection, remaining);
 	if (packet != NULL) {
-		if (packet->length == 2U && packet->data[0] == PARAM_PUSH_RESPONSE &&
-		    packet->data[1] == KFSW_PARAM_PUSH_DENIED) {
-			result = -EPERM;
-		} else if (packet->length == 2U && packet->data[0] == PARAM_PUSH_RESPONSE &&
-			   packet->data[1] == KFSW_PARAM_PUSH_REFUSED) {
-			result = -ERANGE;
-		} else if ((packet->length >= 2U) && (packet->data[0] == PARAM_PUSH_RESPONSE) &&
-			   ((packet->data[1] & PARAM_FLAG_END) != 0U)) {
-			result = 0;
-		} else {
-			result = -EBADMSG;
+		result = -EBADMSG;
+		if (packet->length == 2U && packet->data[0] == PARAM_PUSH_RESPONSE) {
+			switch (packet->data[1]) {
+			case KFSW_PARAM_PUSH_DENIED:
+				result = -EPERM;
+				break;
+			case KFSW_PARAM_PUSH_REFUSED:
+				result = -ERANGE;
+				break;
+			case PARAM_FLAG_END:
+				result = 0;
+				break;
+			default:
+				break;
+			}
 		}
 		csp_buffer_free(packet);
 	}
@@ -1636,8 +1577,8 @@ static int lookup_remote(uint16_t node, const char *name, int64_t deadline, bool
 		return -EINVAL;
 	}
 	result = validate_remote_node(node);
-	if ((result != 0) || (node == 0U)) {
-		return (result != 0) ? result : -EINVAL;
+	if (result != 0) {
+		return result;
 	}
 
 	if (remaining_ms(deadline) == 0U) {
@@ -1836,7 +1777,8 @@ static int set_remote(uint16_t node, const char *name, const struct kfsw_param_v
 	} else if ((param->mask & PM_READONLY) != 0U) {
 		result = -EACCES;
 	} else {
-		result = validate_scalar(param, value);
+		result = kfsw_param_check_size(from_libparam_type(param->type), param->array_size,
+					       value);
 	}
 	kfsw_param_table_unlock();
 	if (result != 0) {
@@ -1848,13 +1790,7 @@ static int set_remote(uint16_t node, const char *name, const struct kfsw_param_v
 		if (kfsw_param_table_lock_until(deadline) != 0) {
 			return -ETIMEDOUT;
 		}
-		if (value->type == KFSW_PARAM_STRING) {
-			param_set_string(param, value->text, (int)value->size);
-		} else if (value->type == KFSW_PARAM_DATA) {
-			param_set_data(param, value->bytes, (int)value->size);
-		} else {
-			param_set(param, 0U, (void *)&value->scalar);
-		}
+		store_remote_value(param, value);
 		kfsw_param_table_unlock();
 	}
 	return result;

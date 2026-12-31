@@ -1,0 +1,131 @@
+menu "Logging"
+
+config KFSW_LOG_MIN_LEVEL
+	int "Minimum K-FSW log level"
+	range 0 4
+	default 1
+	help
+	  Compile messages at or above this severity. Values are 0 for DEBUG,
+	  1 for INFO, 2 for WARNING, 3 for ERROR, and 4 to disable logging.
+
+config KFSW_LOG_COLOR
+	bool "Colour log lines on the console"
+	default y
+	help
+	  Colour log lines by level: errors red, warnings yellow, info white and
+	  debug dim. Turn it off for consoles that don't support VT100 escapes.
+
+config KFSW_LOG_SHELL
+	bool "Mirror K-FSW logs to active shells"
+	depends on SHELL
+	default n
+	help
+	  Send log messages to active shell sessions as well as the existing
+	  console backend. Table 25 log_shell can disable or enable mirroring
+	  immediately when PARAM is built. Messages from interrupt context and
+	  before a shell is ready stay on the existing backend only.
+
+config KFSW_LOG_SEMIHOST
+	bool "Mirror K-FSW text logs to the debugger"
+	depends on KFSW_SEMIHOST
+	default n
+	help
+	  Mirror rendered K-FSW messages and markers, including line boundaries,
+	  to the platform semihost sink. The local console stays enabled.
+	  Requires deliberate debugger semihost enablement. Not for flight:
+	  semihost calls halt the core and have unbounded host latency.
+
+menuconfig KFSW_LOG_HISTORY
+	bool "Keep recent K-FSW text logs in RAM"
+	depends on KFSW_LOG_MIN_LEVEL < 4
+	select CRC
+	help
+	  Retain messages that pass the runtime level filters. Console output
+	  from Zephyr and drivers is not included.
+
+config KFSW_LOG_HISTORY_DEPTH
+	int "Ordinary retained log messages"
+	depends on KFSW_LOG_HISTORY
+	range 1 128
+	default 32
+
+config KFSW_LOG_HISTORY_RETAINED
+	bool "Keep the ring across a reset"
+	depends on KFSW_LOG_HISTORY
+	default y
+	help
+	  Place the ring outside .bss so start-up does not clear it, which
+	  leaves the messages that explain a reset readable after it. The ring
+	  is validated on first use and starts clean when it does not belong to
+	  the running image. Turn this off for a ring that always starts empty.
+
+config KFSW_LOG_HISTORY_EVIDENCE_DEPTH
+	int "Additional log fault/recovery records"
+	depends on KFSW_LOG_HISTORY
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four explicitly captured fault and recovery
+	  messages. Its oldest record is replaced when this pool fills.
+	  PROVISIONAL boot reservations: one reset and one lastwords slot,
+	  independent of each other and of the fault pool. These slots are
+	  additional to ordinary capacity, including at minimum ordinary depth.
+
+menuconfig KFSW_LOG_REMOTE
+	bool "Remote log: serve the log history and the journal over CSP"
+	depends on KFSW_LOG_HISTORY && KFSW_CSP
+	help
+	  Another node reads this node's recent log messages, and its journal
+	  when CONFIG_KFSW_JOURNAL is set, with bounded, non-destructive reads
+	  and CRC32 on a dedicated port. The log_remote_format parameter picks
+	  how messages travel: text, or dictionary (a cbprintf package that a
+	  host decodes with the image's ELF).
+
+choice KFSW_LOG_REMOTE_DEFAULT
+	prompt "Initial remote log format"
+	depends on KFSW_LOG_REMOTE
+	default KFSW_LOG_REMOTE_DEFAULT_TEXT
+	help
+	  Initial value and parameter reset default of log_remote_format.
+	  A restored persistent value or runtime write still overrides this.
+	  Local console text and the existing remote wire format are unchanged.
+
+config KFSW_LOG_REMOTE_DEFAULT_TEXT
+	bool "Text"
+
+config KFSW_LOG_REMOTE_DEFAULT_DICTIONARY
+	bool "Dictionary (cbprintf package with text fallback)"
+
+endchoice
+
+config KFSW_LOG_REMOTE_PORT
+	int "Remote log CSP port"
+	depends on KFSW_LOG_REMOTE
+	range 1 CSP_PORT_MAX_BIND
+	default 16
+
+config KFSW_LOG_REMOTE_STACK_SIZE
+	int "Remote log server stack"
+	depends on KFSW_LOG_REMOTE
+	range 1024 8192
+	default 2048
+	help
+	  Formats one record at a time, so text needs a record and its package.
+
+config KFSW_LOG_REMOTE_PRIORITY
+	int "Remote log server thread priority"
+	depends on KFSW_LOG_REMOTE
+	range 0 14
+	default 8
+	help
+	  The lowest of the CSP servers: a log query waits for everything else.
+
+config KFSW_LOG_REMOTE_TIMEOUT_MS
+	int "Wait for each remote log reply, in milliseconds"
+	depends on KFSW_LOG_REMOTE
+	range 500 120000
+	default 3000
+	help
+	  Raise it on a slow radio link.
+
+endmenu

@@ -1,0 +1,179 @@
+menuconfig KFSW_PARAM
+	bool "K-FSW parameter service"
+	help
+	  Enable the local parameter tables and API. CSP is not needed.
+
+if KFSW_PARAM
+
+config KFSW_PARAM_FLOAT
+	bool "Allow float and double parameters"
+	default y
+	select CBPRINTF_FP_SUPPORT
+	help
+	  Float formatting costs about 3.2 KB of flash, which a composition with
+	  no float parameter is paying for nothing. With this off, registering a
+	  float or double parameter is refused and the shell reports the type as
+	  unsupported.
+
+config KFSW_PARAM_MAX_DEFINITIONS
+	int "Parameters the local table can hold"
+	default 256
+	range 1 512
+	help
+	  Total parameters across all tables. Registration is refused once this
+	  is full, and a composition that overflows loses the parameter server
+	  and everything behind it: no persistence, so no boot counter, so no
+	  budget for the recovery image. The NUCLEO with MCUboot, FWU, FWU lite
+	  and CAN needs more than 192, which is what 192 cost on the bench.
+
+config KFSW_PARAM_STRING_MAX
+	int "Longest string parameter, including the terminator"
+	default 104
+	range 8 256
+	help
+	  Bounds every string parameter and the value buffer callers pass on the
+	  stack. The largest value in use is the libcsp route table, which the
+	  pinned parser caps at 99 characters.
+
+config KFSW_PARAM_MAX_TABLES
+	int "Parameter tables the node can register"
+	default 32
+	range 1 100
+	help
+	  Number of parameter tables, 16 bytes each. Registration stops at the
+	  first table past this limit, and the node starts without parameters,
+	  so the default holds every table K-FSW has.
+
+config KFSW_PARAM_PERSIST_SAVE_WARN
+	int "Snapshots in one boot before the log says so"
+	depends on KFSW_PARAM_PERSISTENCE
+	default 1000
+	range 0 1000000
+	help
+	  Log a warning once this many snapshots have been written since boot.
+	  Autosave writes a snapshot after a request changes a snapshot-backed
+	  value. Set this threshold to 0 to disable the warning.
+
+config KFSW_PARAM_PERSISTENCE
+	bool "Explicit LittleFS parameter snapshots"
+	depends on KFSW_STORAGE
+	select CRC
+	help
+	  Save persistent parameters in a versioned snapshot under /kfsw/params
+	  and restore them at boot.
+
+menuconfig KFSW_TABLE
+	bool "Parameter tables uploaded as files"
+	depends on KFSW_STORAGE
+	select CRC
+	help
+	  Replace one parameter table from a file, checked completely before any
+	  of it takes effect and undoable afterwards. The file is written on the
+	  ground and uploaded, so a configuration change during a pass is one
+	  transfer rather than a sequence of writes that can be interrupted
+	  half-applied.
+
+if KFSW_TABLE
+
+config KFSW_TABLE_MAX_ENTRIES
+	int "Entries one table file may carry"
+	default 16
+	range 1 255
+	help
+	  Sets the read buffer and the number of replaced values kept for a
+	  revert, so it costs RAM whether or not a file is ever loaded.
+
+endif # KFSW_TABLE
+
+endif # KFSW_PARAM
+
+menuconfig KFSW_PARAM_CSP
+	bool "K-FSW parameter CSP adapter"
+	depends on KFSW_PARAM && KFSW_CSP
+	select CRC
+	help
+	  Expose the local parameter table over the established libparam CSP wire
+	  protocol and enable remote parameter client/cache operations.
+
+if KFSW_PARAM_CSP
+
+config KFSW_PARAM_PORT
+	int "CSP parameter transaction port"
+	range 1 CSP_PORT_MAX_BIND
+	default 10
+	help
+	  CSP port used for libparam version 2 pull and push transactions.
+	  Upstream libparam currently defaults to port 10.
+
+config KFSW_PARAM_LIST_PORT
+	int "CSP parameter-list port"
+	range 1 CSP_PORT_MAX_BIND
+	default 12
+	help
+	  CSP port used by the upstream version 3 parameter-list wire format.
+
+config KFSW_PARAM_REMOTE_POOL_SIZE
+	int "Preallocated remote parameter descriptors"
+	range 5 512
+	default KFSW_PARAM_MAX_DEFINITIONS
+	help
+	  Remote parameter descriptors cached without dynamic memory. It has to
+	  hold the largest table set a node lists, or the download fails with
+	  -ENOSPC.
+
+config KFSW_PARAM_TIMEOUT_MS
+	int "Remote parameter timeout in milliseconds"
+	range 10 60000
+	default 1000
+
+config KFSW_PARAM_LIST_TIMEOUT_MS
+	int "Total remote descriptor refresh budget in milliseconds"
+	range 100 120000
+	default 10000
+	help
+	  Time limit for downloading one remote table's descriptors. A node
+	  that does not answer is given up on sooner, after three requests of
+	  KFSW_PARAM_TIMEOUT_MS each. Each descriptor costs its own
+	  CRC-protected exchange, measured at 220 ms at 4800 baud, the slowest
+	  link this is meant to work on. A table is capped at 2 KB, which is 35
+	  descriptors, so the worst table needs about 8 seconds. A whole node
+	  does not fit any budget at that rate, which is why a listing is asked
+	  for one table at a time.
+
+config KFSW_PARAM_LIST_RDP
+	bool "Allow legacy parameter-list clients using RDP"
+	default y
+	help
+	  Legacy v3 clients can use RDP when libcsp is built with CSP_USE_RDP.
+	  K-FSW clients use indexed v4 replies with a count and table CRC.
+
+config KFSW_PARAM_LIST_STACK_SIZE
+	int "Parameter-list server thread stack size"
+	range 1024 16384
+	default 2048
+
+config KFSW_PARAM_LIST_PRIORITY
+	int "Parameter-list server thread priority"
+	default 1
+
+config KFSW_PARAM_VALUE_QUEUE_DEPTH
+	int "Queued parameter value requests"
+	range 1 8
+	default 2
+	help
+	  Each queued request holds one CSP packet, plus one in the worker.
+	  Leave buffer capacity for routing, replies and list transfers.
+
+config KFSW_PARAM_VALUE_STACK_SIZE
+	int "Parameter value worker stack size"
+	range 1536 8192
+	default 3072
+
+config KFSW_PARAM_VALUE_PRIORITY
+	int "Parameter value worker priority"
+	range 2 14
+	default 3
+	help
+	  Keep below the CSP router. Sampling and change callbacks run here.
+
+endif # KFSW_PARAM_CSP

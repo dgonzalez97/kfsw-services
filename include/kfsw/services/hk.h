@@ -83,8 +83,9 @@ struct kfsw_hk_stats {
 	int last_save_error;
 	/**
 	 * -EAGAIN while an older file waits for another node to give its widths.
-	 * -ESTALE when a saved report names a parameter that no longer exists: the
-	 * other reports are restored, and the file is kept until the next save.
+	 * -ESTALE when a saved report names a parameter that no longer exists, or
+	 * its store file cannot be continued: the rest is restored, and the file is
+	 * kept until the next save.
 	 */
 	int last_load_error;
 	uint32_t failures;
@@ -195,7 +196,8 @@ void kfsw_hk_set_enabled(bool enabled);
  * @brief Store a report's samples in a file, written every @p interval_ms.
  *
  * The interval is capped by the ring depth so no sample is overwritten before
- * it is written.
+ * it is written. A store that is already running keeps its samples when the
+ * interval changes.
  *
  * @param report Report index.
  * @param interval_ms Milliseconds between writes, or 0 to keep samples in RAM.

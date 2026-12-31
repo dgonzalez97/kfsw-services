@@ -46,6 +46,8 @@ static struct kfsw_health_status health_state = {
  * workqueue: a handler that blocks or spins there cannot stop the check that
  * diagnoses it. The thread is created on first use.
  */
+BUILD_ASSERT(CONFIG_KFSW_HEALTH_SUPERVISOR_PRIORITY <= K_LOWEST_APPLICATION_THREAD_PRIO,
+	     "KFSW_HEALTH_SUPERVISOR_PRIORITY must be an application priority");
 BUILD_ASSERT(CONFIG_KFSW_HEALTH_SUPERVISOR_PRIORITY >= 0, "the supervisor must be preemptible");
 #if CONFIG_KFSW_HEALTH_QUEUE_HEARTBEAT
 BUILD_ASSERT(CONFIG_SYSTEM_WORKQUEUE_PRIORITY > CONFIG_KFSW_HEALTH_SUPERVISOR_PRIORITY,

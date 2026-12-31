@@ -295,6 +295,8 @@ static void log_server(void *arg1, void *arg2, void *arg3)
 	}
 }
 
+BUILD_ASSERT(CONFIG_KFSW_LOG_REMOTE_PRIORITY <= K_LOWEST_APPLICATION_THREAD_PRIO,
+	     "KFSW_LOG_REMOTE_PRIORITY must be an application priority");
 K_THREAD_DEFINE(kfsw_log_remote_thread, CONFIG_KFSW_LOG_REMOTE_STACK_SIZE, log_server, NULL, NULL,
 		NULL, CONFIG_KFSW_LOG_REMOTE_PRIORITY, 0, SYS_FOREVER_MS);
 

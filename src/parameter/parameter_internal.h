@@ -24,6 +24,12 @@ struct kfsw_param_entry {
 	const struct kfsw_param_definition *definition;
 };
 
+static inline bool kfsw_param_uses_snapshot(uint32_t flags)
+{
+	return ((flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) &&
+	       ((flags & KFSW_PARAM_FLAG_OWNER_STORE) == 0U);
+}
+
 /** Compose the wire identifier from a table and an offset inside it. */
 /* The public spelling; kept as an alias so the two cannot drift apart. */
 #define KFSW_PARAM_WIRE_ID(table, offset) KFSW_PARAM_ID(table, offset)
@@ -36,6 +42,9 @@ size_t kfsw_param_entry_count(void);
 const struct kfsw_param_entry *kfsw_param_entry_at(size_t index);
 const struct kfsw_param_entry *kfsw_param_find_id(uint16_t id);
 const struct kfsw_param_entry *kfsw_param_find_name(const char *name);
+size_t kfsw_param_scalar_size(enum kfsw_param_type type);
+int kfsw_param_check_size(enum kfsw_param_type type, uint16_t array_size,
+			  const struct kfsw_param_value *value);
 int kfsw_param_read_entry(const struct kfsw_param_entry *entry, struct kfsw_param_value *value);
 int kfsw_param_read_stored_entry(const struct kfsw_param_entry *entry,
 				 struct kfsw_param_value *value);
@@ -49,13 +58,14 @@ void kfsw_param_write_data_entry(const struct kfsw_param_entry *entry, const uin
 int kfsw_param_write_default(const struct kfsw_param_entry *entry);
 void kfsw_param_value_accepted(uint16_t id);
 /**
- * Report whether a persistent value was accepted since the last call, and clear
- * the report. The CSP server calls it after releasing the table lock, so remote
- * writes are saved by the same autosave policy as local ones.
+ * Report whether a value stored in the snapshot was accepted since the last
+ * call, then clear the report. The CSP server checks under the
+ * table lock and performs any snapshot I/O after releasing it.
  */
 bool kfsw_param_take_persistent_accepted(void);
 void kfsw_param_sample_all(void);
-void kfsw_param_count_save(void);
+/** Count a successful save and return its number since boot. */
+uint32_t kfsw_param_count_save(void);
 void kfsw_param_count_load_failure(void);
 void kfsw_param_count_save_failure(void);
 #if CONFIG_KFSW_PARAM_CSP

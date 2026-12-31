@@ -162,7 +162,10 @@ static int run_command_line(char **tokens, size_t count)
 	if (outcome != 0) {
 		return outcome;
 	}
-	return (result.status == KFSW_COMMAND_OK) ? 0 : -EIO;
+	/* ACCEPTED means the effect is scheduled, which the queue also counts as success. */
+	return ((result.status == KFSW_COMMAND_OK) || (result.status == KFSW_COMMAND_ACCEPTED))
+		       ? 0
+		       : -EIO;
 }
 
 /*
@@ -466,6 +469,8 @@ static void fbo_thread(void *arg1, void *arg2, void *arg3)
 	}
 }
 
+BUILD_ASSERT(CONFIG_KFSW_FBO_PRIORITY <= K_LOWEST_APPLICATION_THREAD_PRIO,
+	     "KFSW_FBO_PRIORITY must be an application priority");
 K_THREAD_DEFINE(kfsw_fbo_thread, CONFIG_KFSW_FBO_STACK_SIZE, fbo_thread, NULL, NULL, NULL,
 		CONFIG_KFSW_FBO_PRIORITY, 0, SYS_FOREVER_MS);
 

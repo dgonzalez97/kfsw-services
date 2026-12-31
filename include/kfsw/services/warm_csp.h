@@ -14,7 +14,8 @@ struct kfsw_warm_peer_info {
 	uint32_t route_errors;
 };
 /** Start after the router. Requires an exact route to a nonlocal peer on the
- * named KISS interface, with no gateway. Session provisioning is caller-owned.
+ * named KISS interface, with no gateway or other outgoing link. Only unicast
+ * heartbeats received on that interface are accepted. The caller supplies the session.
  * Returns -EINVAL, -ENETUNREACH, -EADDRINUSE, or -EALREADY on failure.
  */
 int kfsw_warm_peer_start(enum kfsw_warm_core core, uint64_t session, uint16_t peer,

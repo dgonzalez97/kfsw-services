@@ -1,0 +1,174 @@
+menuconfig KFSW_FWU
+	bool "K-FSW firmware update"
+	depends on FLASH
+	depends on FLASH_MAP
+	select STREAM_FLASH
+	select CRC
+	select PSA_CRYPTO
+	select PSA_WANT_ALG_SHA_256
+	help
+	  Receive a firmware image into the target slot selected by the
+	  kfsw,fwu-partition chosen property, check its CRC32 and offer it to
+	  the bootloader. The image is written straight to flash because it
+	  doesn't fit in the filesystem partition.
+
+config KFSW_FWU_STANDARD
+	bool "Standard firmware update commands and FTP sink"
+	depends on KFSW_FWU
+	default y
+	help
+	  Enable the normal fwu shell commands and the reserved firmware upload
+	  path when FTP is selected. Disable this for a lite-only composition.
+	  Both front ends share the same flash writer and ownership checks.
+
+config KFSW_FTP_FIRMWARE_PATH
+	string "Reserved upload path that routes to the firmware slot"
+	depends on KFSW_FWU_STANDARD
+	depends on KFSW_FTP
+	default "firmware.bin"
+	help
+	  A put to this path in the transfer root is written to the firmware
+	  update slot instead of the filesystem. The file is never stored, and
+	  MCUboot rejects an image without a valid signature.
+
+config KFSW_FWU_RECOVERY
+	bool "Replace primary A from permanent Golden"
+	depends on KFSW_FWU
+	help
+	  Write the entire primary partition from an executable permanent
+	  Golden image. No swap offset or trailer is reserved, and finish
+	  does not request a swap or reset. The previous A is lost at begin.
+	  MCUboot must validate A and fall back to Golden when A is invalid.
+	  The composition must disable swap integration, Golden installation,
+	  scrub and read-only firmware files.
+
+config KFSW_FWU_MCUBOOT
+	bool "Offer completed images to MCUboot"
+	depends on KFSW_FWU
+	depends on BOOTLOADER_MCUBOOT
+	depends on IMG_MANAGER
+	default n if KFSW_FWU_RECOVERY
+	default y
+	help
+	  Mark a completed image for a trial boot and check that the bootloader
+	  scheduled the swap. The unit tests turn this off because they have no
+	  bootloader.
+
+config KFSW_FWU_FILES
+	bool "Read firmware slots as files"
+	depends on KFSW_FWU && FILE_SYSTEM && MCUBOOT_BOOTUTIL_LIB
+	default n if KFSW_FWU_RECOVERY
+	default y
+	help
+	  Mount /kfsw/boot with read-only firmware_1.bin and firmware_2.bin
+	  backed by physical slot0 and slot1. In recovery slot0 is writable A,
+	  while slot1 is permanent Golden. No image copy is stored in
+	  the data filesystem. FILE_SYSTEM_MAX_FILE_NAME must allow 14 bytes.
+
+config KFSW_FWU_FILE_HANDLES
+	int "Open firmware slot files"
+	depends on KFSW_FWU_FILES
+	default 4
+	range 1 8
+
+config KFSW_FWU_SLOT_OFFSET_SECTORS
+	int "Sectors to skip at the start of the target slot"
+	depends on KFSW_FWU
+	default 0 if KFSW_FWU_RECOVERY
+	default 1
+	range 0 8
+	help
+	  MCUboot's swap-using-offset mode expects the image one sector into the
+	  secondary slot. An image written at the start is not swapped and the
+	  old image keeps running.
+
+	  Set to 0 for recovery replacement or a swap mode that expects the
+	  image at the slot start.
+
+config KFSW_FWU_STREAM_BUFFER_SIZE
+	int "Flash write buffer size in bytes"
+	depends on KFSW_FWU
+	default 512
+	range 64 4096
+	help
+	  Staging buffer between arriving chunks and the flash write block. Must
+	  be a multiple of the flash write block size.
+
+menuconfig KFSW_FWU_LITE
+	bool "K-FSW lightweight firmware upload"
+	depends on KFSW_FWU
+	select CRC
+	help
+	  Direct CSP path for uploading a firmware image, next to the file
+	  transfer route. Both use the same update service, and while one
+	  transfer runs the other gets busy. Each block has its own checksum.
+
+config KFSW_FWU_LITE_BLOCK_SIZE
+	int "Image block size in bytes"
+	depends on KFSW_FWU_LITE
+	default 160
+	range 16 512
+	help
+	  Payload of one block, the same as the file transfer chunk so a block
+	  fits one CSP buffer. Every block except the last must have this size.
+
+config KFSW_FWU_LITE_CSP
+	bool "Serve lightweight firmware upload over CSP"
+	depends on KFSW_FWU_LITE
+	depends on KFSW_CSP
+	default y
+	help
+	  Bind the upload server to a CSP port and add the sending side. The
+	  unit tests build the protocol without it.
+
+config KFSW_FWU_LITE_CSP_PORT
+	int "CSP port for firmware upload"
+	depends on KFSW_FWU_LITE_CSP
+	default 13
+	range 1 CSP_PORT_MAX_BIND
+	help
+	  Ports in use: 9 file transfer, 10 parameter transactions, 11 commands,
+	  12 parameter list, 14 housekeeping. Port 0 is libcsp's own management
+	  protocol and 1 is its ping.
+
+config KFSW_FWU_LITE_RDP
+	bool "Use reliable delivery for firmware upload"
+	depends on KFSW_FWU_LITE_CSP
+	default n
+	help
+	  Off by default. Blocks are already checked and resent, and RDP adds
+	  timeouts that can stall a transfer on a bad link.
+
+config KFSW_FWU_LITE_TIMEOUT_MS
+	int "Reply timeout in milliseconds"
+	depends on KFSW_FWU_LITE_CSP
+	default 8000
+	range 100 60000
+
+config KFSW_FWU_LITE_HOST_FILES
+	bool "Read images straight from the host filesystem"
+	depends on KFSW_FWU_LITE_CSP
+	depends on ARCH_POSIX
+	default y
+	help
+	  On a node running as a host process, send an image from a host path
+	  without copying it into the simulated flash. Paths under the node's
+	  mount point are node files; any other path is a host file.
+
+config KFSW_FWU_LITE_STACK_SIZE
+	int "Upload server stack size in bytes"
+	depends on KFSW_FWU_LITE_CSP
+	default 6144 if KFSW_GOLDEN_UPDATE
+	default 2048
+	range 1024 8192
+
+config KFSW_FWU_LITE_PRIORITY
+	int "Upload server thread priority"
+	depends on KFSW_FWU_LITE_CSP
+	default 3
+
+config KFSW_FWU_LITE_BLOCK_RETRIES
+	int "Times to repeat a block the node did not accept"
+	depends on KFSW_FWU_LITE_CSP
+	default 4
+	range 0 32

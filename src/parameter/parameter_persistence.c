@@ -5,6 +5,7 @@
 
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
 
@@ -45,8 +46,9 @@ BUILD_ASSERT(KFSW_PARAM_PERSIST_MAX_BYTES > KFSW_PARAM_PERSIST_HEADER_SIZE,
 
 static uint8_t snapshot[KFSW_PARAM_PERSIST_MAX_BYTES];
 
-/* Size of the last snapshot built. */
-static uint32_t snapshot_bytes;
+/* Sampled under the table lock. Taking the persistence lock here would
+ * reverse the save path's lock order. */
+static atomic_t snapshot_bytes;
 
 static size_t bounded_string_length(const char *text, size_t maximum)
 {
@@ -74,9 +76,7 @@ static int build_snapshot(size_t *snapshot_size)
 		uint8_t type;
 
 		/* Read-only values can still be saved, like the boot counter. */
-		if ((entry->info.node != 0U) ||
-		    ((entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) == 0U) ||
-		    ((entry->info.flags & KFSW_PARAM_FLAG_OWNER_STORE) != 0U)) {
+		if ((entry->info.node != 0U) || !kfsw_param_uses_snapshot(entry->info.flags)) {
 			continue;
 		}
 
@@ -137,13 +137,13 @@ static int build_snapshot(size_t *snapshot_size)
 	sys_put_be32(0U, &snapshot[KFSW_PARAM_PERSIST_CRC_OFFSET]);
 	sys_put_be32(crc32_ieee(snapshot, offset), &snapshot[KFSW_PARAM_PERSIST_CRC_OFFSET]);
 	*snapshot_size = offset;
-	snapshot_bytes = (uint32_t)offset;
+	atomic_set(&snapshot_bytes, (atomic_val_t)offset);
 	return 0;
 }
 
 uint32_t kfsw_param_persist_bytes(void)
 {
-	return snapshot_bytes;
+	return (uint32_t)atomic_get(&snapshot_bytes);
 }
 
 uint32_t kfsw_param_persist_max_bytes(void)
@@ -301,9 +301,7 @@ static int walk_snapshot(size_t size, uint16_t entry_count, bool apply)
 		memcpy(name, entry.name, entry.name_size);
 		name[entry.name_size] = '\0';
 		param_entry = kfsw_param_find_name(name);
-		if ((param_entry == NULL) ||
-		    ((param_entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) == 0U) ||
-		    ((param_entry->info.flags & KFSW_PARAM_FLAG_OWNER_STORE) != 0U)) {
+		if ((param_entry == NULL) || !kfsw_param_uses_snapshot(param_entry->info.flags)) {
 			kfsw_log_warning("Ignoring '%s' from the snapshot", name);
 			continue;
 		}
@@ -414,7 +412,7 @@ static int persist_load(void)
 	}
 	if (result == 0) {
 		/* Also recorded on load, so the size is known right after boot. */
-		snapshot_bytes = (uint32_t)entry.size;
+		atomic_set(&snapshot_bytes, (atomic_val_t)entry.size);
 	}
 
 out:
@@ -443,28 +441,6 @@ int kfsw_param_persist_clear(void)
 }
 
 /*
- * Snapshot writes wear flash. Warn once when the save count crosses the limit.
- */
-static void warn_about_wear(void)
-{
-#if CONFIG_KFSW_PARAM_PERSIST_SAVE_WARN > 0
-	static bool warned;
-	struct kfsw_param_stats stats;
-
-	if (warned || (kfsw_param_get_stats(&stats) != 0)) {
-		return;
-	}
-	if (stats.saves < CONFIG_KFSW_PARAM_PERSIST_SAVE_WARN) {
-		return;
-	}
-	warned = true;
-	kfsw_log_warning("PARAM: %u snapshots written since boot, each one an erase cycle; "
-			 "param_autosave off and 'param persist' writes only when asked",
-			 stats.saves);
-#endif
-}
-
-/*
  * Count saves and the failures at one exit each.
  *
  * The failure needs its own counter and its own log line because one caller,
@@ -478,8 +454,15 @@ int kfsw_param_persist_save(void)
 	int result = persist_save();
 
 	if (result == 0) {
-		kfsw_param_count_save();
-		warn_about_wear();
+		/* Only the writer that crosses the threshold emits the warning. */
+		uint32_t saves = kfsw_param_count_save();
+
+		if ((CONFIG_KFSW_PARAM_PERSIST_SAVE_WARN > 0) &&
+		    (saves == CONFIG_KFSW_PARAM_PERSIST_SAVE_WARN)) {
+			kfsw_log_warning("PARAM: snapshots written since boot: %u. To reduce flash "
+					 "wear, disable param_autosave and use 'param save'",
+					 saves);
+		}
 	} else {
 		kfsw_param_count_save_failure();
 		kfsw_log_warning("PARAM: the snapshot was not written: %d; "
@@ -492,7 +475,6 @@ int kfsw_param_persist_save(void)
 int kfsw_param_persist_table_count(uint8_t table, uint16_t *count)
 {
 	uint16_t found = 0U;
-
 	bool table_seen = false;
 
 	if (count == NULL) {
@@ -508,7 +490,7 @@ int kfsw_param_persist_table_count(uint8_t table, uint16_t *count)
 			continue;
 		}
 		table_seen = true;
-		if ((entry->info.flags & KFSW_PARAM_FLAG_PERSISTENT) != 0U) {
+		if (kfsw_param_uses_snapshot(entry->info.flags)) {
 			found++;
 		}
 	}

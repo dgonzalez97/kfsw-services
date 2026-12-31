@@ -15,6 +15,7 @@
 
 #include <kfsw/comms/csp.h>
 
+#include "command_admission.h"
 #include "command_internal.h"
 #if CONFIG_KFSW_COMMAND_RETRY
 #include "command_retry.h"
@@ -157,6 +158,9 @@ static void command_server(void *arg1, void *arg2, void *arg3)
 	}
 }
 
+BUILD_ASSERT(IN_RANGE(CONFIG_KFSW_COMMAND_SERVER_PRIORITY, K_HIGHEST_APPLICATION_THREAD_PRIO,
+		      K_LOWEST_APPLICATION_THREAD_PRIO),
+	     "KFSW_COMMAND_SERVER_PRIORITY must be an application priority");
 K_THREAD_DEFINE(kfsw_command_server_thread, CONFIG_KFSW_COMMAND_SERVER_STACK_SIZE, command_server,
 		NULL, NULL, NULL, CONFIG_KFSW_COMMAND_SERVER_PRIORITY, 0, SYS_FOREVER_MS);
 
@@ -199,14 +203,15 @@ int kfsw_command_server_start(void)
 /* Serializes the single client workspace. */
 K_MUTEX_DEFINE(command_client_lock);
 
-static int receive_result(csp_conn_t *connection, const struct kfsw_command_message *request,
-			  uint64_t *token, struct kfsw_command_result *result)
+static int receive_result(csp_conn_t *connection, uint32_t timeout_ms,
+			  const struct kfsw_command_message *request, uint64_t *token,
+			  struct kfsw_command_result *result)
 {
 	struct kfsw_command_message response;
 	csp_packet_t *packet;
 	size_t detail_size;
 
-	packet = csp_read(connection, kfsw_command_get_timeout_ms());
+	packet = csp_read(connection, timeout_ms);
 	if (packet == NULL) {
 		return -ETIMEDOUT;
 	}
@@ -238,37 +243,66 @@ static int receive_result(csp_conn_t *connection, const struct kfsw_command_mess
 	return 0;
 }
 
-static int exchange(uint16_t node, const struct kfsw_command_message *request,
+static int exchange(uint16_t node, uint32_t timeout_ms, const struct kfsw_command_message *request,
 		    const uint8_t *buffer, size_t size, uint64_t *token,
-		    struct kfsw_command_result *result, bool *execution_sent)
+		    struct kfsw_command_result *result, bool *execution_sent,
+		    struct kfsw_command_window *window)
 {
-	csp_conn_t *connection = csp_connect(CSP_PRIO_NORM, node, CONFIG_KFSW_COMMAND_CSP_PORT,
-					     kfsw_command_get_timeout_ms(),
-					     (CSP_O_CRC32 | KFSW_CSP_AUTHENTICATED_CONNECTION));
+	int32_t budget = kfsw_command_budget_ms(window, *execution_sent);
+	csp_conn_t *connection;
 	csp_packet_t *packet;
 	int outcome;
 
+	if (budget < 0) {
+		return -ETIME;
+	}
+	connection = csp_connect(CSP_PRIO_NORM, node, CONFIG_KFSW_COMMAND_CSP_PORT,
+				 MIN(timeout_ms, (uint32_t)budget),
+				 (CSP_O_CRC32 | KFSW_CSP_AUTHENTICATED_CONNECTION));
 	if (connection == NULL) {
-		return -ECONNREFUSED;
+		outcome = -ECONNREFUSED;
+		goto done;
 	}
 	packet = csp_buffer_get(size);
 	if (packet == NULL) {
-		(void)csp_close(connection);
-		return -ENOMEM;
+		outcome = -ENOMEM;
+		goto done;
 	}
 	memcpy(packet->data, buffer, size);
 	packet->length = size;
+	if (kfsw_command_budget_ms(window, *execution_sent) < 0) {
+		csp_buffer_free(packet);
+		(void)csp_close(connection);
+		return -ETIME;
+	}
 	csp_send(connection, packet);
-	if (request->opcode != KFSW_COMMAND_OP_PREPARE) {
+	if (request->opcode == KFSW_COMMAND_OP_PREPARE) {
+		budget = kfsw_command_budget_ms(window, false);
+		if (budget < 0) {
+			(void)csp_close(connection);
+			return -ETIME;
+		}
+		timeout_ms = MIN(timeout_ms, (uint32_t)budget);
+	} else {
+		/* Preserve the full reply timeout after handing execution to CSP. */
 		*execution_sent = true;
 	}
-	outcome = receive_result(connection, request, token, result);
-	(void)csp_close(connection);
+	outcome = receive_result(connection, timeout_ms, request, token, result);
+done:
+	if (connection != NULL) {
+		(void)csp_close(connection);
+	}
+	/* A failed connection or allocation can also outlast the window. */
+	if (!*execution_sent && (kfsw_command_budget_ms(window, false) < 0)) {
+		return -ETIME;
+	}
 	return outcome;
 }
 
-static int invoke_remote(uint16_t node, const char *name, const struct kfsw_command_arg *args,
-			 size_t arg_count, bool retry, struct kfsw_command_result *result)
+int kfsw_command_invoke_remote_window(uint16_t node, const char *name,
+				      const struct kfsw_command_arg *args, size_t arg_count,
+				      bool retry, struct kfsw_command_result *result,
+				      struct kfsw_command_window *window)
 {
 	static uint16_t next_request_id;
 	static uint8_t payload[KFSW_COMMAND_MAX_PAYLOAD_SIZE];
@@ -276,6 +310,7 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 	struct kfsw_command_message request = {.opcode = KFSW_COMMAND_OP_REQUEST};
 	struct kfsw_csp_info csp_info;
 	uint64_t token = 0U;
+	uint32_t timeout_ms;
 	size_t encoded_size;
 	int outcome;
 	struct kfsw_command_info info;
@@ -288,14 +323,24 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 	}
 	(void)kfsw_csp_get_info(&csp_info);
 	if (node == csp_info.address) {
-		return kfsw_command_invoke(name, args, arg_count, result);
+		return kfsw_command_invoke_window(name, args, arg_count, result, window);
 	}
 	if (!csp_info.initialized || !csp_info.router_running) {
 		return -EACCES;
 	}
 	memset(result, 0, sizeof(*result));
 	result->status = KFSW_COMMAND_UNAVAILABLE;
-	k_mutex_lock(&command_client_lock, K_FOREVER);
+	outcome = kfsw_command_admission_lock(&command_client_lock, K_FOREVER, window);
+	if (outcome != 0) {
+		return outcome;
+	}
+	/* A client wait can consume the whole window before ticket preparation. */
+	if (kfsw_command_budget_ms(window, false) < 0) {
+		outcome = -ETIME;
+		goto done;
+	}
+	/* Keep the same timeout through PREPARE, EXECUTE and any retries. */
+	timeout_ms = kfsw_command_get_timeout_ms();
 	outcome = kfsw_command_lookup_id(name, &request.command_id);
 	if (outcome == 0) {
 		outcome = kfsw_command_encode_args(args, arg_count, payload, sizeof(payload),
@@ -331,8 +376,8 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 				? 3U
 				: 1U;
 		for (unsigned int attempt = 0U; attempt < attempts; attempt++) {
-			outcome = exchange(node, &request, buffer, encoded_size, &token, result,
-					   &execution_sent);
+			outcome = exchange(node, timeout_ms, &request, buffer, encoded_size, &token,
+					   result, &execution_sent, window);
 			if ((outcome != -ETIMEDOUT) && (outcome != -ECONNREFUSED)) {
 				break;
 			}
@@ -344,6 +389,10 @@ static int invoke_remote(uint16_t node, const char *name, const struct kfsw_comm
 		request.token = token;
 	}
 done:
+	if (execution_sent && (outcome == -ETIME)) {
+		/* The previous execution went unanswered. Only the retry expired. */
+		outcome = -ETIMEDOUT;
+	}
 	result->request_id = request.request_id;
 	result->ticket = (request.version == 2U && request.opcode != KFSW_COMMAND_OP_PREPARE)
 				 ? request.token
@@ -365,12 +414,12 @@ done:
 int kfsw_command_invoke_remote(uint16_t node, const char *name, const struct kfsw_command_arg *args,
 			       size_t arg_count, struct kfsw_command_result *result)
 {
-	return invoke_remote(node, name, args, arg_count, false, result);
+	return kfsw_command_invoke_remote_window(node, name, args, arg_count, false, result, NULL);
 }
 
 int kfsw_command_invoke_remote_retry(uint16_t node, const char *name,
 				     const struct kfsw_command_arg *args, size_t arg_count,
 				     struct kfsw_command_result *result)
 {
-	return invoke_remote(node, name, args, arg_count, true, result);
+	return kfsw_command_invoke_remote_window(node, name, args, arg_count, true, result, NULL);
 }

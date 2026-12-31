@@ -1,0 +1,121 @@
+menuconfig KFSW_HEALTH
+	bool "K-FSW health monitoring"
+	depends on KFSW_WATCHDOG
+	help
+	  Supervise registered components and stop feeding the watchdog when one
+	  misses its deadline, so the watchdog resets the board and MCUboot can
+	  revert an unconfirmed image.
+
+config KFSW_HEALTH_MAX_COMPONENTS
+	int "Components that can be watched"
+	depends on KFSW_HEALTH
+	default 8
+	range 1 32
+	help
+	  Number of components that can be watched.
+
+config KFSW_HEALTH_INTERVAL_MS
+	int "How often deadlines are checked, in milliseconds"
+	depends on KFSW_HEALTH
+	default 1000
+	range 50 60000
+	help
+	  Must be well below the watchdog feed interval; a slower check resets
+	  the board even when nothing is wrong.
+
+config KFSW_HEALTH_SUPERVISOR_PRIORITY
+	int "Supervisor thread priority"
+	depends on KFSW_HEALTH
+	default 1
+	range 0 14
+	help
+	  Preemptible priority of the thread that checks deadlines and feeds
+	  the watchdog. It runs outside the system workqueue, so a blocked or
+	  busy work item cannot stop the check that diagnoses it. Must be a
+	  higher priority (lower number) than the system workqueue when the
+	  queue heartbeat is enabled. Provisional, pending characterisation.
+
+config KFSW_HEALTH_SUPERVISOR_STACK_SIZE
+	int "Supervisor thread stack size"
+	depends on KFSW_HEALTH
+	default 1536
+	range 1024 16384
+	help
+	  Provisional: requires stack evidence from the target.
+
+config KFSW_HEALTH_TAKEOVER_TIMEOUT_MS
+	int "Startup takeover acknowledgement limit, in milliseconds"
+	depends on KFSW_HEALTH
+	default 1000
+	range 10 60000
+	help
+	  kfsw_health_startup_begin() waits at most this long for the
+	  supervisor to take the watchdog over and evaluate once. A missed
+	  acknowledgement latches a startup failure and starves the watchdog.
+	  Provisional, pending characterisation.
+
+config KFSW_HEALTH_QUEUE_HEARTBEAT
+	bool "Watch the system workqueue"
+	depends on KFSW_HEALTH
+	default y
+	help
+	  A short work item on the system workqueue reports as the internal
+	  component sys_workq; only its execution counts as progress. A
+	  blocked or busy queue is then diagnosed by name and the watchdog is
+	  no longer fed.
+
+config KFSW_HEALTH_QUEUE_PERIOD_MS
+	int "System workqueue heartbeat period, in milliseconds"
+	depends on KFSW_HEALTH_QUEUE_HEARTBEAT
+	default 250
+	range 10 60000
+	help
+	  Provisional, pending characterisation.
+
+config KFSW_HEALTH_QUEUE_DEADLINE_MS
+	int "System workqueue heartbeat deadline, in milliseconds"
+	depends on KFSW_HEALTH_QUEUE_HEARTBEAT
+	default 3000
+	range 20 600000
+	help
+	  Set this above the longest expected gap between heartbeat runs,
+	  including time spent waiting for other work items. The CSP probe
+	  waits for replies on its own thread.
+
+config KFSW_HEALTH_TIMING
+	bool "Startup and supervision timing capture"
+	depends on KFSW_HEALTH
+	help
+	  Record completed startup stage durations, the takeover time,
+	  evaluation lateness and duration and the longest queue heartbeat
+	  gap, in fixed storage, for characterising the provisional limits.
+	  Off in flight images.
+
+config KFSW_HEALTH_TIMING_SAMPLES
+	int "Startup stage samples kept"
+	depends on KFSW_HEALTH_TIMING
+	default 24
+	range 1 64
+
+config KFSW_HEALTH_SLOTS
+	bool "Per-component health parameters"
+	depends on KFSW_HEALTH && KFSW_PARAM
+	help
+	  Publish a state and the time since the last report for each
+	  component the composition names, in table 31. Only observation:
+	  when the watchdog is fed does not change.
+
+config KFSW_HEALTH_SLOTS_HEADER
+	string "Header naming the health slots"
+	depends on KFSW_HEALTH_SLOTS
+	help
+	  Include path of a composition header defining
+	  KFSW_HEALTH_SLOTS(SLOT) as a list of SLOT(name, index). The name is
+	  the one the component registers with. The index, 0 to 13, fixes
+	  the slot's offsets on the wire, so it is never reused or
+	  renumbered.
+
+# The supervisor diagnoses the system workqueue, so the queue must be
+# preemptible and below it (checked at build time in health.c).
+configdefault SYSTEM_WORKQUEUE_PRIORITY
+	default 2 if KFSW_HEALTH_QUEUE_HEARTBEAT

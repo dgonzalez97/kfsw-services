@@ -1,0 +1,97 @@
+menuconfig KFSW_EVENT
+	bool "K-FSW structured event record"
+	help
+	  Record numeric events in a RAM ring: ID, timestamp, sequence number
+	  and a small payload. The ring does not survive a reset.
+
+config KFSW_EVENT_EVIDENCE_DEPTH
+	int "Additional event fault/recovery records"
+	depends on KFSW_EVENT
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four records for the explicit fault and
+	  recovery set. Its oldest record is replaced when this pool fills.
+	  PROVISIONAL boot reservations: one reset and one lastwords slot,
+	  independent of each other and of the fault pool. These slots are
+	  additional to ordinary capacity, including at minimum ordinary depth.
+
+if KFSW_EVENT
+
+config KFSW_EVENT_RING_DEPTH
+	int "Ordinary events held in memory"
+	range 8 256
+	default 32
+	help
+	  When the ordinary pool is full its oldest record is replaced and
+	  the overwritten counter increases. Boot and fault reservations are
+	  additional capacity that ordinary traffic cannot use.
+
+endif # KFSW_EVENT
+
+menu "Event journal"
+
+if KFSW_EVENT
+
+config KFSW_JOURNAL
+	bool "Persistent boot and important-event journal"
+	depends on KFSW_STORAGE
+	select CRC
+	help
+	  Queue boot reports and selected events to a checksummed fixed-size file.
+	  Writes run on a worker; unflushed records are lost on power failure.
+
+config KFSW_JOURNAL_CAPACITY
+	int "Ordinary journal records retained on disk"
+	depends on KFSW_JOURNAL
+	range 8 256
+	default 128
+
+config KFSW_JOURNAL_QUEUE_DEPTH
+	int "Ordinary journal event queue depth"
+	depends on KFSW_JOURNAL
+	range 4 64
+	default 16
+
+config KFSW_JOURNAL_MIN_SEVERITY
+	int "Minimum event severity persisted (boot reports always included)"
+	depends on KFSW_JOURNAL
+	range 1 3
+	default 1
+
+config KFSW_JOURNAL_FLUSH_MS
+	int "Journal writer interval in milliseconds"
+	depends on KFSW_JOURNAL
+	range 100 60000
+	default 1000
+
+config KFSW_JOURNAL_STACK_SIZE
+	int "Journal writer stack size"
+	depends on KFSW_JOURNAL
+	range 2048 8192
+	default 3072
+
+config KFSW_JOURNAL_PRIORITY
+	int "Journal writer thread priority"
+	depends on KFSW_JOURNAL
+	range 0 14
+	default 6
+	help
+	  Below the router, the servers and the procedure thread.
+
+endif # KFSW_EVENT
+
+config KFSW_JOURNAL_EVIDENCE_DEPTH
+	int "Additional journal fault/recovery records"
+	depends on KFSW_JOURNAL
+	range 1 16
+	default 4
+	help
+	  PROVISIONAL B067 default: four records for the explicit fault and
+	  recovery set in both the admission queue and durable store. A full
+	  queue refuses incoming evidence; disk rotation replaces the oldest
+	  fault record. PROVISIONAL boot reservations: one reset and one
+	  lastwords slot, independent of each other and of the fault pool.
+	  These are additional to ordinary capacity even at its minimum depth.
+
+endmenu

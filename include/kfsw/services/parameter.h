@@ -290,13 +290,16 @@ struct kfsw_param_definition_set {
 typedef bool (*kfsw_param_visitor_t)(const struct kfsw_param_info *info, void *context);
 typedef bool (*kfsw_param_table_visitor_t)(const struct kfsw_param_table_info *info, void *context);
 
-/** Aggregate, validate, and enable the supplied component definition sets. */
+/**
+ * Aggregate, validate, and enable the supplied component definition sets.
+ * @retval -ENOTSUP A type is disabled or the configured snapshot cannot store
+ * a persistent parameter. Owner-managed storage does not use the snapshot.
+ */
 int kfsw_param_init(const struct kfsw_param_definition_set *const *sets, size_t set_count);
 
 /** Return whether the local parameter table was initialized successfully. */
 bool kfsw_param_is_initialized(void);
 
-/** Read a scalar local parameter by name. */
 /**
  * @brief Read a value of this parameter's type from text.
  *
@@ -306,12 +309,14 @@ bool kfsw_param_is_initialized(void);
  * @retval 0 on success.
  * @retval -EINVAL when the text is not a value of that type.
  * @retval -ERANGE when it does not fit the type.
+ * @retval -EMSGSIZE when a string or byte list exceeds the value buffer.
  */
 int kfsw_param_parse_text(const char *text, struct kfsw_param_value *value);
 
+/** Read a local parameter by name. */
 int kfsw_param_get(const char *name, struct kfsw_param_value *value);
 
-/** Write a scalar local parameter after exact type/size validation. */
+/** Write a local parameter after exact type and size validation. */
 int kfsw_param_set(const char *name, const struct kfsw_param_value *value);
 
 /**
@@ -365,7 +370,7 @@ struct kfsw_param_stats {
 	uint16_t count;
 	/** Tables registered. */
 	uint16_t tables;
-	/** Persistent parameters. */
+	/** Persistent parameters, including those saved by their owner. */
 	uint16_t persistent;
 	/** Snapshots written since boot. */
 	uint32_t saves;
@@ -391,7 +396,7 @@ int kfsw_param_get_stats(struct kfsw_param_stats *stats);
 /** Parameter service counters and settings. */
 extern const struct kfsw_param_definition_set kfsw_param_param_definitions;
 
-/** Whether an accepted change to a persistent value writes a snapshot. */
+/** Read the live autosave setting under the parameter table mutex. Thread context only. */
 bool kfsw_param_autosave_enabled(void);
 
 /**
@@ -401,12 +406,6 @@ bool kfsw_param_autosave_enabled(void);
  */
 const char *kfsw_param_band_name(uint8_t table);
 
-/**
- * @brief Write behaviour implied by a parameter's flags.
- *
- * @return "r" read-only, "w" applied immediately, "b" stored until reboot,
- *         "wb" both.
- */
 /**
  * @brief How a parameter can be written, as letters.
  *
@@ -420,7 +419,7 @@ const char *kfsw_param_band_name(uint8_t table);
 const char *kfsw_param_mode_name(uint32_t flags);
 
 #if CONFIG_KFSW_PARAM_PERSISTENCE
-/** Save all explicitly persistent local parameters as one atomic snapshot. */
+/** Save snapshot-backed parameters atomically. Owner stores are separate. */
 int kfsw_param_persist_save(void);
 
 /**
@@ -435,10 +434,10 @@ int kfsw_param_persist_load(void);
 int kfsw_param_persist_clear(void);
 
 /**
- * @brief Count persistent parameters in a table.
+ * @brief Count table entries eligible for the shared parameter snapshot.
  *
  * @param table Table identifier.
- * @param[out] count Persistent parameters in that table.
+ * @param[out] count Snapshot entries, excluding values stored by their owner.
  * @retval 0 Counted.
  * @retval -EINVAL NULL destination.
  * @retval -ENOENT No such table.
@@ -461,7 +460,11 @@ int kfsw_param_restore_defaults(void);
 #endif
 
 #if CONFIG_KFSW_PARAM_CSP
-/** Register the optional CSP parameter and parameter-list endpoints once. */
+/**
+ * Register the optional CSP parameter and parameter-list endpoints once.
+ * With CONFIG_KFSW_CSP_HMAC_REQUIRE, unsigned writes and incoming cache updates
+ * are dropped without a reply. Reads and list requests remain available.
+ */
 int kfsw_param_server_start(void);
 
 /** Refresh a node's indexed v4 list; publish it only after count and CRC verification. */
@@ -496,7 +499,9 @@ int kfsw_param_remote_visit_until(uint16_t node, kfsw_param_visitor_t visitor, v
 				  int64_t deadline);
 
 /**
- * Write a scalar parameter on a selected CSP node.
+ * Write a parameter on a selected CSP node.
+ * @retval -EMSGSIZE The supplied type or size disagrees with the descriptor.
+ * @retval -EBADMSG The reply was malformed.
  * @retval -EACCES The descriptor is read-only.
  * @retval -EPERM The remote node refused activation authority.
  * @retval -ERANGE The remote node refused the value. An older node does not answer.

@@ -29,15 +29,17 @@ static int parse_when(const char *text, enum kfsw_fbo_time_kind *kind, int64_t *
 	char *end;
 	long long parsed;
 
-	if ((text[0] != '+') && (text[0] != '@')) {
+	/* A digit must follow: strtoll() also takes spaces and a second sign. */
+	if (((text[0] != '+') && (text[0] != '@')) || (text[1] < '0') || (text[1] > '9')) {
 		result->status = KFSW_COMMAND_INVALID_ARGUMENT;
 		(void)snprintf(result->detail, sizeof(result->detail),
 			       "write +seconds from now or @utc second");
 		return -EINVAL;
 	}
 	*kind = (text[0] == '+') ? KFSW_FBO_TIME_RELATIVE : KFSW_FBO_TIME_ABSOLUTE;
+	errno = 0;
 	parsed = strtoll(&text[1], &end, 10);
-	if ((end == &text[1]) || (*end != '\0') || (parsed <= 0)) {
+	if ((errno == ERANGE) || (end == &text[1]) || (*end != '\0') || (parsed <= 0)) {
 		result->status = KFSW_COMMAND_INVALID_ARGUMENT;
 		return -EINVAL;
 	}

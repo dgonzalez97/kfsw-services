@@ -68,6 +68,16 @@ struct kfsw_table_report {
 	int reason;
 };
 
+/** Writable parameters considered for one dump. Read-only values do not count. */
+struct kfsw_table_dump_report {
+	/** Entries written, zero on failure. */
+	uint16_t entries;
+	/** Values omitted because their apply callbacks require separate files. */
+	uint16_t skipped_apply;
+	/** Values omitted because their types have no file encoding. */
+	uint16_t skipped_type;
+};
+
 /** Service state and counters. */
 struct kfsw_table_status {
 	/** One of @ref kfsw_table_state. */
@@ -139,27 +149,38 @@ int kfsw_table_load(const char *path, struct kfsw_table_report *report);
 int kfsw_table_revert(void);
 
 /**
- * @brief Write a table's current values out as a table file.
+ * @brief Write a table file and report omitted writable parameters.
  *
- * So an operator can fetch what is running, change a value and upload it back
- * rather than composing a file from the manual.
- *
- * The file can be loaded back. A parameter with an apply callback has to be alone
- * in a file, so it is left out of a table that has other writable ones.
+ * Only writable parameters with a file encoding are included. A parameter with
+ * an apply callback must be the table's only writable parameter to be included.
+ * A dump never invokes apply callbacks. A later load can still fail validation
+ * or application.
  *
  * @param table Table identifier, 1..99.
  * @param path File to write, usually under @ref KFSW_TABLE_DIRECTORY, which is
  *             created if it is missing. Replaced atomically.
- * @param[out] entries Entries written. May be NULL.
+ * @param[out] report Required. Omission counts are available on success and
+ *                    when no writable values can be included.
  *
- * @retval 0 The file holds the table.
- * @retval -EINVAL @p table or @p path is not usable.
+ * @retval 0 The file holds at least one entry.
+ * @retval -EINVAL Invalid table, path or report.
  * @retval -EACCES The parameter service is not initialized.
  * @retval -ENODEV Storage is not mounted.
- * @retval -ENOENT No such table is registered.
- * @retval -ENOTSUP Every writable parameter needs a file of its own.
+ * @retval -ENOENT No writable parameters in this table or no such table.
+ * @retval -ENOTSUP All writable parameters were omitted.
  * @retval -E2BIG The table has more entries than a file may carry.
  * @retval <0 An errno from the filesystem; any previous file is unchanged.
+ */
+int kfsw_table_dump_with_report(uint8_t table, const char *path,
+				struct kfsw_table_dump_report *report);
+
+/**
+ * @brief Write a table file and log any omitted writable parameters.
+ *
+ * @param table Table identifier, 1..99.
+ * @param path File to write.
+ * @param[out] entries Entries written on success. May be NULL.
+ * @return The codes of @ref kfsw_table_dump_with_report.
  */
 int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries);
 

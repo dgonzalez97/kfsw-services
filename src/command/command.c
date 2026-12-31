@@ -17,15 +17,24 @@
 #include <kfsw/services/event.h>
 #endif
 
+#include "command_admission.h"
 #include "command_internal.h"
 
-/* The registry: definition sets checked once at startup and then fixed. */
+/* FBO can already be polling during setup. Only the builder writes the
+ * registry, and READY is permanent so readers need no lock.
+ */
+enum {
+	REGISTRY_EMPTY,
+	REGISTRY_BUILDING,
+	REGISTRY_READY,
+};
 
+static atomic_t registry_state = ATOMIC_INIT(REGISTRY_EMPTY);
 static const struct kfsw_command_definition *registry[CONFIG_KFSW_COMMAND_MAX_COMMANDS];
 static size_t registry_count;
-static bool registry_ready;
 
-/* Handlers share state and must remain serialized across command definitions. */
+/* Handlers share state and must remain serialized across command definitions.
+ */
 K_MUTEX_DEFINE(command_lock);
 static atomic_ptr_t running_command;
 
@@ -40,7 +49,7 @@ static struct {
 	k_tid_t owner;
 	enum kfsw_command_claim_mode mode;
 	char name[KFSW_COMMAND_CLAIM_NAME_MAX];
-	uint32_t intrusions;
+	atomic_t intrusions;
 	uint32_t refusals;
 	bool held;
 } claim;
@@ -53,7 +62,7 @@ static atomic_t command_rejected;
 
 #if CONFIG_KFSW_COMMAND_CSP
 /* Timeout for the next remote invocation. */
-static uint32_t command_timeout_ms = CONFIG_KFSW_COMMAND_TIMEOUT_MS;
+static atomic_t command_timeout_ms = ATOMIC_INIT(CONFIG_KFSW_COMMAND_TIMEOUT_MS);
 #endif
 
 /* Console echo, off by default. The application applies it through a hook. */
@@ -92,6 +101,14 @@ static int validate_definition(const struct kfsw_command_definition *definition)
 	if ((definition->arg_count != 0U) && (definition->arg_types == NULL)) {
 		return -EINVAL;
 	}
+	for (size_t index = 0U; index < definition->arg_count; index++) {
+		enum kfsw_command_type type = definition->arg_types[index];
+
+		if (type != KFSW_COMMAND_TYPE_U32 && type != KFSW_COMMAND_TYPE_I32 &&
+		    type != KFSW_COMMAND_TYPE_TEXT) {
+			return -EINVAL;
+		}
+	}
 	/* A PIN is only ever the first argument of an irreversible command. */
 	if ((definition->flags & KFSW_COMMAND_FLAG_PIN) != 0U &&
 	    ((definition->flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) == 0U ||
@@ -109,21 +126,16 @@ static int validate_definition(const struct kfsw_command_definition *definition)
 	return 0;
 }
 
-int kfsw_command_init(const struct kfsw_command_definition_set *const *sets, size_t set_count)
+static int build_registry(const struct kfsw_command_definition_set *const *sets, size_t set_count)
 {
 	if ((sets == NULL) && (set_count != 0U)) {
 		return -EINVAL;
 	}
-	registry_count = 0U;
-	registry_ready = false;
 
 	for (size_t set_index = 0U; set_index < set_count; set_index++) {
 		const struct kfsw_command_definition_set *set = sets[set_index];
 
-		if (set == NULL) {
-			return -EINVAL;
-		}
-		if ((set->count != 0U) && (set->commands == NULL)) {
+		if ((set == NULL) || ((set->count != 0U) && (set->commands == NULL))) {
 			return -EINVAL;
 		}
 		for (size_t index = 0U; index < set->count; index++) {
@@ -131,24 +143,38 @@ int kfsw_command_init(const struct kfsw_command_definition_set *const *sets, siz
 			int result = validate_definition(definition);
 
 			if (result != 0) {
-				registry_count = 0U;
 				return result;
 			}
 			if (registry_count == ARRAY_SIZE(registry)) {
-				registry_count = 0U;
 				return -ENOSPC;
 			}
 			registry[registry_count] = definition;
 			registry_count++;
 		}
 	}
-	registry_ready = true;
+	return 0;
+}
+
+int kfsw_command_init(const struct kfsw_command_definition_set *const *sets, size_t set_count)
+{
+	int result;
+
+	if (!atomic_cas(&registry_state, REGISTRY_EMPTY, REGISTRY_BUILDING)) {
+		return kfsw_command_is_initialized() ? -EALREADY : -EBUSY;
+	}
+	result = build_registry(sets, set_count);
+	if (result != 0) {
+		registry_count = 0U;
+		atomic_set(&registry_state, REGISTRY_EMPTY);
+		return result;
+	}
+	atomic_set(&registry_state, REGISTRY_READY);
 	return 0;
 }
 
 bool kfsw_command_is_initialized(void)
 {
-	return registry_ready;
+	return atomic_get(&registry_state) == REGISTRY_READY;
 }
 
 static void describe(const struct kfsw_command_definition *definition,
@@ -165,7 +191,7 @@ static void describe(const struct kfsw_command_definition *definition,
 
 void kfsw_command_visit(kfsw_command_visitor_t visitor, void *context)
 {
-	if ((visitor == NULL) || !registry_ready) {
+	if ((visitor == NULL) || !kfsw_command_is_initialized()) {
 		return;
 	}
 	for (size_t index = 0U; index < registry_count; index++) {
@@ -245,6 +271,9 @@ int kfsw_command_log_length(const char *line)
 	while ((line[end] != '\0') && (line[end] != ' ') && (line[end] != '\t')) {
 		end++;
 	}
+	if (!kfsw_command_is_initialized()) {
+		return (int)end;
+	}
 	for (size_t index = 0U; index < registry_count; index++) {
 		const struct kfsw_command_definition *definition = registry[index];
 
@@ -264,7 +293,7 @@ int kfsw_command_find(const char *name, struct kfsw_command_info *info)
 	if ((name == NULL) || (info == NULL)) {
 		return -EINVAL;
 	}
-	if (!registry_ready) {
+	if (!kfsw_command_is_initialized()) {
 		return -EACCES;
 	}
 	definition = find_by_name(name);
@@ -331,6 +360,27 @@ static void record_outcome(uint16_t event_id, uint16_t command_id,
 #endif
 }
 
+int kfsw_command_admission_lock(struct k_mutex *mutex, k_timeout_t wait,
+				struct kfsw_command_window *window)
+{
+	if (window != NULL) {
+		int32_t budget = kfsw_command_budget_ms(window, false);
+
+		if (budget < 0) {
+			return -ETIME;
+		}
+		k_timeout_t limit = K_MSEC(budget);
+
+		if (K_TIMEOUT_EQ(wait, K_FOREVER) || (limit.ticks < wait.ticks)) {
+			wait = limit;
+		}
+	}
+	if (k_mutex_lock(mutex, wait) == 0) {
+		return 0;
+	}
+	return kfsw_command_budget_ms(window, false) < 0 ? -ETIME : -EBUSY;
+}
+
 /*
  * An invocation from outside the claim holder takes precedence over the
  * holder's sequence: it is served as soon as the handler in flight returns,
@@ -338,12 +388,18 @@ static void record_outcome(uint16_t event_id, uint16_t command_id,
  * exclusively and the invocation is refused instead.
  */
 static int check_claim(const struct kfsw_command_definition *definition,
-		       struct kfsw_command_result *result, bool admitted)
+		       struct kfsw_command_result *result, bool *shared,
+		       struct kfsw_command_window *window)
 {
-	int outcome = 0;
+	int outcome = kfsw_command_admission_lock(&claim_lock, K_FOREVER, window);
 
-	k_mutex_lock(&claim_lock, K_FOREVER);
-	if (claim.held && (claim.owner != k_current_get())) {
+	if (outcome != 0) {
+		return outcome;
+	}
+	/* A wait on either check can outlast the admission window. */
+	if (kfsw_command_budget_ms(window, false) < 0) {
+		outcome = -ETIME;
+	} else if (claim.held && (claim.owner != k_current_get())) {
 		if (claim.mode == KFSW_COMMAND_CLAIM_EXCLUSIVE) {
 			if (claim.refusals < UINT32_MAX) {
 				claim.refusals++;
@@ -352,8 +408,8 @@ static int check_claim(const struct kfsw_command_definition *definition,
 			(void)snprintf(result->detail, sizeof(result->detail),
 				       "%s refused while %s runs", definition->name, claim.name);
 			outcome = -EBUSY;
-		} else if (admitted && (claim.intrusions < UINT32_MAX)) {
-			claim.intrusions++;
+		} else if (shared != NULL) {
+			*shared = true;
 		}
 	}
 	k_mutex_unlock(&claim_lock);
@@ -376,7 +432,7 @@ int kfsw_command_claim_acquire(enum kfsw_command_claim_mode mode, const char *ow
 		return -EBUSY;
 	}
 	if (!claim.held) {
-		claim.intrusions = 0U;
+		atomic_clear(&claim.intrusions);
 		claim.refusals = 0U;
 	}
 	claim.owner = k_current_get();
@@ -411,25 +467,29 @@ int kfsw_command_claim_get(struct kfsw_command_claim_state *state)
 	k_mutex_lock(&claim_lock, K_FOREVER);
 	state->held = claim.held;
 	state->mode = claim.mode;
-	state->intrusions = claim.intrusions;
+	state->intrusions = (uint32_t)atomic_get(&claim.intrusions);
 	state->refusals = claim.refusals;
 	strcpy(state->owner, claim.held ? claim.name : "");
 	k_mutex_unlock(&claim_lock);
 	return 0;
 }
 
-static int dispatch(const struct kfsw_command_definition *definition,
-		    const struct kfsw_command_arg *args, size_t arg_count,
-		    const struct kfsw_command_source *source, struct kfsw_command_result *result)
+static int dispatch(const char *name, uint16_t id, const struct kfsw_command_arg *args,
+		    size_t arg_count, const struct kfsw_command_source *source,
+		    struct kfsw_command_result *result, struct kfsw_command_window *window)
 {
+	int admission;
 	int handler_result;
+	bool shared = false;
+	const struct kfsw_command_definition *definition;
 	const struct kfsw_command_definition *previous;
 
 	memset(result, 0, sizeof(*result));
-	if (!registry_ready) {
+	if (!kfsw_command_is_initialized()) {
 		result->status = KFSW_COMMAND_UNAVAILABLE;
 		return -EACCES;
 	}
+	definition = (name != NULL) ? find_by_name(name) : find_by_id(id);
 	if (definition == NULL) {
 		result->status = KFSW_COMMAND_UNKNOWN;
 		record_outcome(KFSW_EVENT_COMMAND_UNKNOWN, 0U, source, result->status);
@@ -456,25 +516,37 @@ static int dispatch(const struct kfsw_command_definition *definition,
 		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
 		return -EACCES;
 	}
-	if (check_claim(definition, result, false) != 0) {
-		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
-		return -EBUSY;
+	admission = check_claim(definition, result, NULL, window);
+	if (admission != 0) {
+		goto refused;
 	}
 
-	if (k_mutex_lock(&command_lock, K_MSEC(CONFIG_KFSW_COMMAND_ADMISSION_MS)) != 0) {
+	admission = kfsw_command_admission_lock(&command_lock,
+						K_MSEC(CONFIG_KFSW_COMMAND_ADMISSION_MS), window);
+	if (admission != 0) {
 		const struct kfsw_command_definition *running = atomic_ptr_get(&running_command);
 
-		result->status = KFSW_COMMAND_BUSY;
 		(void)snprintf(result->detail, sizeof(result->detail), "%s refused while %s runs",
 			       definition->name,
 			       (running != NULL) ? running->name : "another command");
-		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
-		return -EBUSY;
+		goto refused;
 	}
-	if (check_claim(definition, result, true) != 0) {
+	admission = check_claim(definition, result, &shared, window);
+	/* Unlocking the claim can wake a higher priority waiter. Sample again
+	 * after that handoff, before recording an intrusion or entering the handler.
+	 */
+	if (admission == 0 && kfsw_command_budget_ms(window, false) < 0) {
+		admission = -ETIME;
+	}
+	if (admission != 0) {
 		k_mutex_unlock(&command_lock);
-		record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
-		return -EBUSY;
+		goto refused;
+	}
+	/* command_lock serializes writers and excludes a new claim. Readers
+	 * can inspect the counter concurrently under claim_lock.
+	 */
+	if (shared && (uint32_t)atomic_get(&claim.intrusions) < UINT32_MAX) {
+		(void)atomic_inc(&claim.intrusions);
 	}
 	previous = atomic_ptr_set(&running_command, (void *)definition);
 	handler_result = definition->handler(args, arg_count, source, result);
@@ -487,17 +559,33 @@ static int dispatch(const struct kfsw_command_definition *definition,
 	}
 	record_outcome(KFSW_EVENT_COMMAND_INVOKED, definition->id, source, result->status);
 	return (handler_result == -EBUSY) ? -EIO : handler_result;
+
+refused:
+	if (admission == -ETIME) {
+		result->status = KFSW_COMMAND_UNAVAILABLE;
+		return admission;
+	}
+	result->status = KFSW_COMMAND_BUSY;
+	record_outcome(KFSW_EVENT_COMMAND_REJECTED, definition->id, source, result->status);
+	return admission;
 }
 
-int kfsw_command_invoke(const char *name, const struct kfsw_command_arg *args, size_t arg_count,
-			struct kfsw_command_result *result)
+int kfsw_command_invoke_window(const char *name, const struct kfsw_command_arg *args,
+			       size_t arg_count, struct kfsw_command_result *result,
+			       struct kfsw_command_window *window)
 {
 	const struct kfsw_command_source source = {.node = 0U, .authenticated = false};
 
 	if ((name == NULL) || (result == NULL)) {
 		return -EINVAL;
 	}
-	return dispatch(find_by_name(name), args, arg_count, &source, result);
+	return dispatch(name, 0U, args, arg_count, &source, result, window);
+}
+
+int kfsw_command_invoke(const char *name, const struct kfsw_command_arg *args, size_t arg_count,
+			struct kfsw_command_result *result)
+{
+	return kfsw_command_invoke_window(name, args, arg_count, result, NULL);
 }
 
 int kfsw_command_invoke_id(uint16_t id, const struct kfsw_command_arg *args, size_t arg_count,
@@ -509,13 +597,18 @@ int kfsw_command_invoke_id(uint16_t id, const struct kfsw_command_arg *args, siz
 	if (result == NULL) {
 		return -EINVAL;
 	}
-	return dispatch(find_by_id(id), args, arg_count, (source != NULL) ? source : &local,
-			result);
+	return dispatch(NULL, id, args, arg_count, (source != NULL) ? source : &local, result,
+			NULL);
 }
 
 bool kfsw_command_is_irreversible(uint16_t id, struct kfsw_command_info *info)
 {
-	const struct kfsw_command_definition *definition = find_by_id(id);
+	const struct kfsw_command_definition *definition;
+
+	if (!kfsw_command_is_initialized()) {
+		return false;
+	}
+	definition = find_by_id(id);
 	if (definition == NULL || (definition->flags & KFSW_COMMAND_FLAG_IRREVERSIBLE) == 0U) {
 		return false;
 	}
@@ -530,7 +623,7 @@ int kfsw_command_lookup_id(const char *name, uint16_t *id)
 	if ((name == NULL) || (id == NULL)) {
 		return -EINVAL;
 	}
-	if (!registry_ready) {
+	if (!kfsw_command_is_initialized()) {
 		return -EACCES;
 	}
 	definition = find_by_name(name);
@@ -551,14 +644,14 @@ int kfsw_command_get_stats(struct kfsw_command_stats *stats)
 	stats->failed = (uint32_t)atomic_get(&command_failed);
 	stats->unknown = (uint32_t)atomic_get(&command_unknown);
 	stats->rejected = (uint32_t)atomic_get(&command_rejected);
-	stats->registered = (uint16_t)registry_count;
+	stats->registered = kfsw_command_is_initialized() ? (uint16_t)registry_count : 0U;
 	return 0;
 }
 
 #if CONFIG_KFSW_COMMAND_CSP
 uint32_t kfsw_command_get_timeout_ms(void)
 {
-	return command_timeout_ms;
+	return (uint32_t)atomic_get(&command_timeout_ms);
 }
 
 int kfsw_command_check_timeout_ms(uint32_t timeout_ms)
@@ -580,7 +673,7 @@ int kfsw_command_set_timeout_ms(uint32_t timeout_ms)
 	if (result != 0) {
 		return result;
 	}
-	command_timeout_ms = timeout_ms;
+	atomic_set(&command_timeout_ms, (atomic_val_t)timeout_ms);
 	return 0;
 }
 #endif

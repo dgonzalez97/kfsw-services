@@ -71,10 +71,15 @@ static K_MUTEX_DEFINE(table_lock);
  * then this one, so nothing may wait for another lock while holding it.
  */
 static K_MUTEX_DEFINE(status_lock);
-static uint8_t image[KFSW_TABLE_MAX_BYTES];
+/* Under table_lock, examine() copies all values out of the image before
+ * a load needs the previous values. The last successful undo stays separate.
+ */
+static union {
+	uint8_t image[KFSW_TABLE_MAX_BYTES];
+	struct saved_value pending[KFSW_TABLE_MAX_ENTRIES];
+} table_scratch;
 static struct saved_value saved[KFSW_TABLE_MAX_ENTRIES];
 static uint16_t saved_count;
-static struct saved_value pending[KFSW_TABLE_MAX_ENTRIES];
 /* Filled by a load's check pass and applied by the pass after it, so nothing is
  * written until every entry has been accepted. */
 static struct kfsw_param_value decoded[KFSW_TABLE_MAX_ENTRIES];
@@ -142,7 +147,7 @@ static int read_image(const char *path, size_t *size)
 	if (entry.size < KFSW_TABLE_HEADER_SIZE) {
 		return -EBADMSG;
 	}
-	if (entry.size > (size_t)sizeof(image)) {
+	if (entry.size > sizeof(table_scratch.image)) {
 		return -EFBIG;
 	}
 
@@ -151,7 +156,7 @@ static int read_image(const char *path, size_t *size)
 	if (result != 0) {
 		return result;
 	}
-	result = read_all(&file, image, (size_t)entry.size);
+	result = read_all(&file, table_scratch.image, (size_t)entry.size);
 	close_result = fs_close(&file);
 	if (result == 0) {
 		result = close_result;
@@ -164,6 +169,7 @@ static int read_image(const char *path, size_t *size)
 
 static int validate_header(size_t size, uint16_t *entry_count, uint8_t *table)
 {
+	uint8_t *const image = table_scratch.image;
 	uint32_t expected_crc;
 	uint32_t actual_crc;
 	uint32_t payload_size;
@@ -202,6 +208,8 @@ static int validate_header(size_t size, uint16_t *entry_count, uint8_t *table)
 
 static int next_entry(size_t size, size_t *offset, struct file_entry *entry)
 {
+	const uint8_t *const image = table_scratch.image;
+
 	if ((*offset + KFSW_TABLE_ENTRY_HEADER_SIZE) > size) {
 		return -EBADMSG;
 	}
@@ -373,8 +381,9 @@ int kfsw_table_load(const char *path, struct kfsw_table_report *report)
 		goto out;
 	}
 	for (uint16_t index = 0U; index < local.entries; index++) {
-		pending[index].id = entries[index]->info.id;
-		result = kfsw_param_read_stored_entry(entries[index], &pending[index].value);
+		table_scratch.pending[index].id = entries[index]->info.id;
+		result = kfsw_param_read_stored_entry(entries[index],
+						      &table_scratch.pending[index].value);
 		if (result != 0) {
 			local.failed_entry = index + 1U;
 			local.failed_offset = entries[index]->info.offset;
@@ -389,7 +398,7 @@ int kfsw_table_load(const char *path, struct kfsw_table_report *report)
 			goto out;
 		}
 	}
-	memcpy(saved, pending, local.entries * sizeof(saved[0]));
+	memcpy(saved, table_scratch.pending, local.entries * sizeof(saved[0]));
 	saved_count = local.entries;
 	k_mutex_lock(&status_lock, K_FOREVER);
 	status.state = KFSW_TABLE_LOADED;
@@ -487,32 +496,39 @@ out:
 	return 0;
 }
 
-/* A file with several values may not carry one that has an apply callback. */
-static bool needs_own_file(const struct kfsw_param_entry *entry)
+/* Decide once under the parameter lock, before sampling any callbacks. */
+static bool has_multiple_writable(uint8_t table)
 {
-	size_t writable = 0U;
+	bool found = false;
 
-	if (entry->definition->apply == NULL) {
-		return false;
-	}
 	for (size_t index = 0U; index < kfsw_param_entry_count(); index++) {
-		const struct kfsw_param_entry *other = kfsw_param_entry_at(index);
+		const struct kfsw_param_entry *entry = kfsw_param_entry_at(index);
 
-		if ((other->info.table == entry->info.table) && !other->info.read_only) {
-			writable++;
+		if ((entry->info.table != table) || entry->info.read_only) {
+			continue;
 		}
+		if (found) {
+			return true;
+		}
+		found = true;
 	}
-	return writable > 1U;
+	return false;
 }
 
-int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
+int kfsw_table_dump_with_report(uint8_t table, const char *path,
+				struct kfsw_table_dump_report *report)
 {
+	uint8_t *const image = table_scratch.image;
 	char temporary_path[KFSW_TABLE_PATH_SIZE + sizeof(KFSW_TABLE_TEMPORARY_SUFFIX)];
 	size_t offset = KFSW_TABLE_HEADER_SIZE;
 	uint16_t written_entries = 0U;
-	uint16_t skipped = 0U;
+	bool multiple;
 	int result = 0;
 
+	if (report == NULL) {
+		return -EINVAL;
+	}
+	*report = (struct kfsw_table_dump_report){0};
 	if ((path == NULL) || (path[0] == '\0') || (strlen(path) >= (size_t)KFSW_TABLE_PATH_SIZE)) {
 		return -EINVAL;
 	}
@@ -528,6 +544,7 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 
 	k_mutex_lock(&table_lock, K_FOREVER);
 	kfsw_param_table_lock();
+	multiple = has_multiple_writable(table);
 	for (size_t index = 0U; index < kfsw_param_entry_count(); index++) {
 		const struct kfsw_param_entry *entry = kfsw_param_entry_at(index);
 		uint16_t value_size;
@@ -538,12 +555,11 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 			continue;
 		}
 		if (kfsw_param_wire_type_of(entry, &type, &value_size) != 0) {
-			/* A type no file carries is left out rather than
-			 * making the whole table undumpable. */
+			report->skipped_type++;
 			continue;
 		}
-		if (needs_own_file(entry)) {
-			skipped++;
+		if (multiple && (entry->definition->apply != NULL)) {
+			report->skipped_apply++;
 			continue;
 		}
 		if (written_entries == KFSW_TABLE_MAX_ENTRIES) {
@@ -551,10 +567,11 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 			break;
 		}
 
-		if (kfsw_param_wire_encode(entry, &image[offset + KFSW_TABLE_ENTRY_HEADER_SIZE],
-					   sizeof(image) - offset - KFSW_TABLE_ENTRY_HEADER_SIZE,
-					   &value_bytes) != 0) {
-			result = -E2BIG;
+		result = kfsw_param_wire_encode(
+			entry, &image[offset + KFSW_TABLE_ENTRY_HEADER_SIZE],
+			sizeof(table_scratch.image) - offset - KFSW_TABLE_ENTRY_HEADER_SIZE,
+			&value_bytes);
+		if (result != 0) {
 			break;
 		}
 		image[offset] = entry->info.offset;
@@ -566,7 +583,7 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 	kfsw_param_table_unlock();
 
 	if ((result == 0) && (written_entries == 0U)) {
-		result = (skipped != 0U) ? -ENOTSUP : -ENOENT;
+		result = (report->skipped_apply || report->skipped_type) ? -ENOTSUP : -ENOENT;
 	}
 	if (result != 0) {
 		k_mutex_unlock(&table_lock);
@@ -597,12 +614,23 @@ int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
 	result = kfsw_snapshot_write(path, temporary_path, image, offset);
 	k_mutex_unlock(&table_lock);
 
-	if ((result == 0) && (skipped != 0U)) {
-		kfsw_log_info("Table %u: %u values left out, each needs a file of its own", table,
-			      skipped);
+	if (result == 0) {
+		report->entries = written_entries;
+	}
+	return result;
+}
+
+int kfsw_table_dump(uint8_t table, const char *path, uint16_t *entries)
+{
+	struct kfsw_table_dump_report report;
+	int result = kfsw_table_dump_with_report(table, path, &report);
+
+	if ((report.skipped_apply != 0U) || (report.skipped_type != 0U)) {
+		kfsw_log_info("Table %u skipped %u apply callbacks and %u unsupported types", table,
+			      report.skipped_apply, report.skipped_type);
 	}
 	if ((result == 0) && (entries != NULL)) {
-		*entries = written_entries;
+		*entries = report.entries;
 	}
 	return result;
 }

@@ -33,6 +33,18 @@ the communications layer; FTP also needs storage.
 
 Full documentation is on the [K-FSW site](https://dgonzalez97.github.io/k-fsw/).
 
+## Finding a setting
+
+Open **K-FSW services** in `menuconfig`. Press `/` and search for the
+symbol without `CONFIG_` to see its dependencies and the file that owns it.
+For example, the table service is under Parameters in [Kconfig.param](Kconfig.param).
+Update and recovery settings live in [Kconfig.fwu](Kconfig.fwu) and
+[Kconfig.boot](Kconfig.boot). Limits, resource monitoring, image scrub and
+the ground watchdog share [Kconfig.monitors](Kconfig.monitors).
+
+[Kconfig](Kconfig) lists the fragments in evaluation order. Keep the order
+when moving a definition. Kconfig uses the first applicable default.
+
 ## Parameters
 
 Parameters are defined by the code that uses them; the parameter service
@@ -75,11 +87,15 @@ packet fails the download instead of leaving a parameter out.
 
 ### Persistence
 
-Persistent values share one CRC-checked snapshot. `param_autosave` saves
-accepted changes by default; `kfsw_param_persist_save()` saves on request.
+`param_persistent` counts parameters marked persistent. The shared snapshot
+includes the read-only `boot_count` and uses a CRC to detect corruption.
+The boot attempt budget also counts as persistent, but its owner saves it
+in the platform boot store.
 
-Read-only values can still be saved: the boot counter is read-only and
-persistent.
+With `param_autosave` enabled, an accepted change to a snapshot value
+triggers a save. If the save fails, the new value remains in RAM. Check
+`param_save_failures` and the log. To save explicitly, use `param save`
+or call `kfsw_param_persist_save()`.
 
 ## Boot
 
@@ -140,12 +156,14 @@ records through the command service.
 A command has a name, up to four typed arguments and a typed result. Handlers
 run to completion, and commands that change something are marked as mutating.
 
-The registry is a static array of `CONFIG_KFSW_COMMAND_MAX_COMMANDS` entries
-and is fixed once startup ends, so a composition whose definition sets exceed
-that count fails startup with `-ENOSPC`. It is reached by ID over CSP, by name
-from a shell group, and by name from file procedures and from limits. The
-Zephyr shell is a separate list of its own: a shell group either reaches a
-registered command or calls a service API directly.
+`kfsw_command_init()` validates all definitions before publishing the registry.
+Exceeding `CONFIG_KFSW_COMMAND_MAX_COMMANDS` returns `-ENOSPC`. A failed
+initialization can be retried. Another caller gets `-EBUSY` while registration
+is in progress and `-EALREADY` after publication.
+
+CSP requests identify commands by ID. File procedures and limits use names.
+The Zephyr shell has its own list. A shell group can invoke a registered
+command by name or call a service API directly.
 
 Legacy calls send one request and wait for one result. Resending is a new
 operation, so inspect the node after a timeout before trying again.
