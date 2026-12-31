@@ -160,12 +160,13 @@ void kfsw_hk_write_value(uint8_t *out, size_t width, const struct kfsw_param_val
 	}
 }
 
-/*
- * Declared width of one entry, without reading the value.
+/* Resolve every entry from a table while its descriptors are available.
+ * A later table can evict it, even for the same node.
  */
 struct width_search {
-	uint16_t wanted;
-	size_t width;
+	const struct kfsw_hk_entry *entries;
+	uint16_t *widths;
+	size_t count;
 	bool found;
 };
 
@@ -173,37 +174,46 @@ static bool match_width(const struct kfsw_param_info *info, void *context)
 {
 	struct width_search *search = context;
 
-	if (info->id != search->wanted) {
-		return true;
+	for (size_t i = 0U; i < search->count; i++) {
+		const struct kfsw_hk_entry *entry = &search->entries[i];
+
+		if (entry->node == search->entries[0].node && entry->param_id == info->id) {
+			search->widths[i] =
+				(uint16_t)kfsw_hk_entry_width(info->type, info->array_size);
+			if (i == 0U) {
+				search->found = true;
+			}
+		}
 	}
-	search->width = kfsw_hk_entry_width(info->type, info->array_size);
-	search->found = true;
-	return false;
+	return true;
 }
 
-static int entry_declared_width(const struct kfsw_hk_entry *entry, const uint16_t *remote_width,
-				size_t *width)
+static int entry_declared_width(const struct kfsw_hk_entry *entry, size_t count,
+				const uint16_t *remote_width, uint16_t *widths, int64_t deadline)
 {
-	struct width_search search = {.wanted = entry->param_id};
+	struct width_search search = {.entries = entry, .count = count, .widths = widths};
 	int result;
 
+	if (widths[0] != 0U) {
+		return 0;
+	}
 	if (entry->node == KFSW_HK_NODE_LOCAL) {
 		result = kfsw_param_visit(match_width, &search);
 	} else {
 #if CONFIG_KFSW_PARAM_CSP
-		/* Refused when the report is defined, not at the first sample. */
-		if (entry->node >= KFSW_CSP_BROADCAST_ADDRESS) {
+		if (entry->node >= KFSW_CSP_BROADCAST_ADDRESS || (entry->param_id >> 8) == 0U) {
 			return -EINVAL;
 		}
 		if (remote_width != NULL) {
-			*width = *remote_width;
+			widths[0] = *remote_width;
 			return *remote_width != 0U ? 0 : -EAGAIN;
 		}
-		result = kfsw_param_remote_visit_until(entry->node, match_width, &search,
-						       (int64_t)kfsw_time_monotonic_ms() +
-							       CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS);
+		result = kfsw_param_remote_visit_table_until(entry->node,
+							     (uint8_t)(entry->param_id >> 8),
+							     match_width, &search, deadline);
 #else
 		ARG_UNUSED(remote_width);
+		ARG_UNUSED(deadline);
 		return -ENOTSUP;
 #endif
 	}
@@ -213,15 +223,21 @@ static int entry_declared_width(const struct kfsw_hk_entry *entry, const uint16_
 	if (!search.found) {
 		return -ENOENT;
 	}
-	if (search.width == 0U) {
-		return -ENOTSUP;
-	}
-	*width = search.width;
+	return widths[0] == 0U ? -ENOTSUP : 0;
+}
+
+int64_t kfsw_hk_definition_deadline(void)
+{
+#if CONFIG_KFSW_PARAM_CSP
+	return (int64_t)kfsw_time_monotonic_ms() + CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS;
+#else
 	return 0;
+#endif
 }
 
 int kfsw_hk_prepare_definition(uint8_t report, const struct kfsw_hk_entry *entries, size_t count,
-			       const uint16_t *remote_widths, struct kfsw_hk_definition *definition)
+			       const uint16_t *remote_widths, struct kfsw_hk_definition *definition,
+			       int64_t deadline)
 {
 	size_t payload = 0U;
 	int result;
@@ -230,14 +246,11 @@ int kfsw_hk_prepare_definition(uint8_t report, const struct kfsw_hk_entry *entri
 	    count == 0U || count > CONFIG_KFSW_HK_ENTRIES) {
 		return -EINVAL;
 	}
-	/* Check every entry before storing anything, and keep the widths. */
-
+	memset(definition->widths, 0, count * sizeof(definition->widths[0]));
 	for (size_t index = 0U; index < count; index++) {
-		size_t width = 0U;
-
-		result = entry_declared_width(&entries[index],
+		result = entry_declared_width(&entries[index], count - index,
 					      remote_widths != NULL ? &remote_widths[index] : NULL,
-					      &width);
+					      &definition->widths[index], deadline);
 		if (result == -EAGAIN) {
 			return result;
 		}
@@ -248,8 +261,7 @@ int kfsw_hk_prepare_definition(uint8_t report, const struct kfsw_hk_entry *entri
 			return result;
 		}
 		definition->offsets[index] = (uint16_t)(KFSW_HK_HEADER_SIZE + payload);
-		definition->widths[index] = (uint16_t)width;
-		payload += width;
+		payload += definition->widths[index];
 	}
 
 	if ((payload + KFSW_HK_HEADER_SIZE) > CONFIG_KFSW_HK_SAMPLE_BYTES) {
@@ -303,7 +315,8 @@ static int define_impl(uint8_t report, const struct kfsw_hk_entry *requested, si
 		return -E2BIG;
 	}
 	name_local_entries(requested, count, entries);
-	result = kfsw_hk_prepare_definition(report, entries, count, NULL, &definition);
+	result = kfsw_hk_prepare_definition(report, entries, count, NULL, &definition,
+					    kfsw_hk_definition_deadline());
 	if (result != 0) {
 		return result;
 	}
@@ -492,16 +505,16 @@ int kfsw_hk_collect_report(const struct kfsw_hk_definition *entry, struct kfsw_h
 	}
 
 #if CONFIG_KFSW_PARAM_CSP
-	/* Then one pass per remote node, since the descriptor cache holds one node. */
+	/* Finish each table before the next list can evict its descriptors. */
 	for (size_t index = 0U; index < entry->entry_count; index++) {
-		uint16_t node = entry->entries[index].node;
+		const struct kfsw_hk_entry *source = &entry->entries[index];
 		bool seen = false;
 
-		if (node == KFSW_HK_NODE_LOCAL) {
+		if (source->node == KFSW_HK_NODE_LOCAL) {
 			continue;
 		}
 		for (size_t earlier = 0U; earlier < index; earlier++) {
-			if (entry->entries[earlier].node == node) {
+			if (kfsw_hk_same_table(&entry->entries[earlier], source)) {
 				seen = true;
 				break;
 			}
@@ -509,7 +522,7 @@ int kfsw_hk_collect_report(const struct kfsw_hk_definition *entry, struct kfsw_h
 		if (seen) {
 			continue;
 		}
-		if (kfsw_hk_collect_remote(entry, node, sample, failures, remote_deadline) != 0) {
+		if (kfsw_hk_collect_remote(entry, source, sample, failures, remote_deadline) != 0) {
 			flags |= KFSW_HK_FLAG_INCOMPLETE;
 		}
 	}

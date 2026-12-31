@@ -87,8 +87,9 @@ config KFSW_COMMAND_HEALTH_DEADLINE_MS
 	  reply. A handler that never returns misses this deadline, and the
 	  watchdog resets the node. Keep it above the longest legal wait:
 	  120 s for the request (KFSW_COMMAND_TIMEOUT_MS at its maximum),
-	  60 s for the reply over RDP, and about 100 s for hk_define with ten
-	  entries on slow nodes (KFSW_PARAM_LIST_TIMEOUT_MS each).
+	  60 s for the reply over RDP, and one shared descriptor budget
+	  (KFSW_PARAM_LIST_TIMEOUT_MS) for all remote entries in hk_define.
+	  Allow for the configuration lock and storage latency as well.
 
 endif # KFSW_COMMAND_CSP
 

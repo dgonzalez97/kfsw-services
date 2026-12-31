@@ -55,6 +55,9 @@ int kfsw_hk_config_end(int result);
 /** Wire width of a value from its declaration; zero for a type HK can't carry. */
 size_t kfsw_hk_entry_width(enum kfsw_param_type type, uint16_t array_size);
 
+/** One descriptor deadline for a definition or an entire restore. */
+int64_t kfsw_hk_definition_deadline(void);
+
 /**
  * Check a definition and lay out its sample.
  *
@@ -63,8 +66,8 @@ size_t kfsw_hk_entry_width(enum kfsw_param_type type, uint16_t array_size);
  * widths are used and no node is asked; a zero one gives -EAGAIN.
  */
 int kfsw_hk_prepare_definition(uint8_t report, const struct kfsw_hk_entry *entries, size_t count,
-			       const uint16_t *remote_widths,
-			       struct kfsw_hk_definition *definition);
+			       const uint16_t *remote_widths, struct kfsw_hk_definition *definition,
+			       int64_t deadline);
 void kfsw_hk_wake(void);
 bool kfsw_hk_schedule_take(uint8_t report, int64_t now, struct kfsw_hk_due *due);
 void kfsw_hk_schedule_finish(uint8_t report, const struct kfsw_hk_due *due, int64_t now);
@@ -86,11 +89,15 @@ void kfsw_hk_storage_lock(void);
 void kfsw_hk_storage_unlock(void);
 
 #if CONFIG_KFSW_PARAM_CSP
-/**
- * Read every entry of one remote node in as few exchanges as possible.
- */
-int kfsw_hk_collect_remote(const struct kfsw_hk_definition *entry, uint16_t node,
-			   struct kfsw_hk_sample *sample, uint32_t *failures, int64_t deadline);
+static inline bool kfsw_hk_same_table(const struct kfsw_hk_entry *a, const struct kfsw_hk_entry *b)
+{
+	return a->node == b->node && (a->param_id >> 8) == (b->param_id >> 8);
+}
+
+/** Collect the entries sharing the source node and table. */
+int kfsw_hk_collect_remote(const struct kfsw_hk_definition *entry,
+			   const struct kfsw_hk_entry *source, struct kfsw_hk_sample *sample,
+			   uint32_t *failures, int64_t deadline);
 #endif
 
 #if CONFIG_KFSW_HK_PERSISTENCE

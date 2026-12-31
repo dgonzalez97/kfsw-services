@@ -552,6 +552,15 @@ int kfsw_param_remote_visit(uint16_t node, kfsw_param_visitor_t visitor, void *c
  */
 int kfsw_param_remote_visit_table(uint16_t node, uint8_t table, kfsw_param_visitor_t visitor,
 				  void *context);
+
+/**
+ * Visit one nonzero table before an absolute kfsw_time_monotonic_ms() deadline.
+ * Reuse a complete cached table. A peer silent on the first table request
+ * gets an indexed whole-node request within the same budget. Only descriptors
+ * from the requested table reach the visitor. Copy names before returning.
+ */
+int kfsw_param_remote_visit_table_until(uint16_t node, uint8_t table, kfsw_param_visitor_t visitor,
+					void *context, int64_t deadline);
 #endif
 
 /** Return a stable printable name for a K-FSW parameter type. */

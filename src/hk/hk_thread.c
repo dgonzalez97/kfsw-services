@@ -25,29 +25,29 @@ static bool ignore_parameter(const struct kfsw_param_info *info, void *context)
 }
 
 /*
- * A collection allows a node CONFIG_KFSW_HK_REMOTE_BUDGET_MS, which its whole
- * parameter list can exceed on a slow link. Read the list once with the longer
- * limit. The descriptor cache holds one node, so only the first is worth it.
+ * Prime the first scheduled table with the longer descriptor budget. A
+ * collection shares a shorter deadline across all of its nodes and tables.
  */
 static void read_remote_list(void)
 {
-	uint16_t node = KFSW_HK_NODE_LOCAL;
+	struct kfsw_hk_entry source = {.node = KFSW_HK_NODE_LOCAL};
 
 	kfsw_hk_lock();
 	for (uint8_t index = 0; index < CONFIG_KFSW_HK_REPORTS; index++) {
 		const struct kfsw_hk_report *report = kfsw_hk_report_at(index);
 
-		for (uint8_t entry = 0; report->defined && report->period_ms != 0U &&
-					entry < report->entry_count && node == KFSW_HK_NODE_LOCAL;
+		for (uint8_t entry = 0;
+		     report->defined && report->period_ms != 0U && entry < report->entry_count &&
+		     source.node == KFSW_HK_NODE_LOCAL;
 		     entry++) {
-			node = report->entries[entry].node;
+			source = report->entries[entry];
 		}
 	}
 	kfsw_hk_unlock();
-	if (node != KFSW_HK_NODE_LOCAL) {
-		(void)kfsw_param_remote_visit_until(node, ignore_parameter, NULL,
-						    (int64_t)kfsw_time_monotonic_ms() +
-							    CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS);
+	if (source.node != KFSW_HK_NODE_LOCAL) {
+		(void)kfsw_param_remote_visit_table_until(
+			source.node, (uint8_t)(source.param_id >> 8), ignore_parameter, NULL,
+			kfsw_hk_definition_deadline());
 	}
 }
 #endif
