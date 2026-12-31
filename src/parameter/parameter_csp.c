@@ -1213,7 +1213,7 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 			crc = fingerprint;
 		}
 		if (sys_get_be16(&packet->data[2]) != index || offered != total ||
-		    fingerprint != crc || total > CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE) {
+		    fingerprint != crc) {
 			csp_buffer_free(packet);
 			break;
 		}
@@ -1239,6 +1239,11 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 		if (status != KFSW_PARAM_LIST_ITEM || index >= total ||
 		    validate_descriptor(data, size) != 0) {
 			csp_buffer_free(packet);
+			break;
+		}
+		if (total > ARRAY_SIZE(cached)) {
+			csp_buffer_free(packet);
+			result = -ENOSPC;
 			break;
 		}
 		received_crc = crc32_ieee_update(received_crc, data, size);
@@ -1811,7 +1816,8 @@ static int find_remote_all(uint16_t node, const char *const *names, size_t count
 					 : find_remote(node, names[index], &found[index], deadline,
 						       resend);
 		}
-		if (result == -ENOSPC && pass == 0U) {
+		/* Eviction only helps a lookup when there are descriptors to free. */
+		if (result == -ENOSPC && pass == 0U && cached_count != 0U) {
 			if (kfsw_param_table_lock_until(deadline) != 0) {
 				return -ETIMEDOUT;
 			}
