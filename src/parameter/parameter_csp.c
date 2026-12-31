@@ -1080,8 +1080,8 @@ static int ask_list(uint16_t node, const uint8_t *request, uint16_t size, unsign
  * whole pool, so every descriptor is unlinked before reuse. */
 static uint16_t cached_node;
 static bool cache_complete;
-/* Nonzero when a complete single table was received, even if it was empty. */
-static uint8_t cached_table;
+/* One bit for each table received whole, even if it was empty. */
+static uint8_t cached_tables[32];
 static const param_t *cached[CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE];
 static size_t cached_count;
 /* Descriptors linked into the shared list so far. */
@@ -1101,8 +1101,29 @@ static void clear_remote_cache(void)
 	cached_count = 0;
 	cached_linked = 0;
 	cache_complete = false;
-	cached_table = 0U;
+	memset(cached_tables, 0, sizeof(cached_tables));
 	cached_node = 0;
+}
+
+static bool table_cached(uint8_t table)
+{
+	return table != 0U && (cached_tables[table / 8U] & BIT(table % 8U)) != 0U;
+}
+
+/* Whether another table of this node can join the ones held. Descriptors of
+ * the wanted table that came one at a time would look like duplicates.
+ */
+static bool can_join_cache(uint16_t node, uint8_t table)
+{
+	if (table == 0U || cached_node != node) {
+		return false;
+	}
+	for (size_t i = 0; i < cached_count; i++) {
+		if ((cached[i]->id >> 8) == table) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static int validate_descriptor(const uint8_t *data, size_t size)
@@ -1160,29 +1181,15 @@ static int stage_remote_descriptor(uint16_t node, param_transfer3_t *wire, const
 	return 0;
 }
 
-/* table zero asks for the whole node, anything else for that table alone. The
- * cache is only complete when the whole node was asked for.
+/* Receive a list next to what the cache holds. A failed walk drops everything
+ * only when it staged descriptors, as the pool cannot release them alone.
  */
-static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool force, bool resend)
+static int receive_table(uint16_t node, uint8_t table, int64_t deadline, bool force, bool resend)
 {
 	uint32_t crc = 0;
 	uint32_t received_crc = 0;
 	uint16_t total = 0;
-	int result = validate_remote_node(node);
-
-	if (result != 0) {
-		return result;
-	}
-	if (!force && cached_node == node &&
-	    (cache_complete || (table != 0U && cached_table == table))) {
-		return 0;
-	}
-	if (kfsw_param_table_lock_until(deadline) != 0) {
-		return -ETIMEDOUT;
-	}
-	clear_remote_cache();
-	cached_node = node;
-	kfsw_param_table_unlock();
+	int result = -EBADMSG;
 
 	for (uint16_t index = 0; index <= CONFIG_KFSW_PARAM_REMOTE_POOL_SIZE; index++) {
 		uint8_t request[KFSW_PARAM_LIST_TABLE_REQUEST_SIZE];
@@ -1237,13 +1244,13 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 				result = -ETIMEDOUT;
 				break;
 			}
-			for (size_t i = 0; i < cached_count; i++) {
+			for (size_t i = cached_linked; i < cached_count; i++) {
 				/* Node and ID/name uniqueness were checked before allocation. */
 				(void)param_list_add((param_t *)cached[i]);
 			}
 			cached_linked = cached_count;
 			cache_complete = table == 0U;
-			cached_table = table;
+			cached_tables[table / 8U] |= BIT(table % 8U);
 			kfsw_param_table_unlock();
 			return 0;
 		}
@@ -1255,7 +1262,7 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 			csp_buffer_free(packet);
 			break;
 		}
-		if (total > ARRAY_SIZE(cached)) {
+		if (total > ARRAY_SIZE(cached) - cached_linked) {
 			csp_buffer_free(packet);
 			result = -ENOSPC;
 			break;
@@ -1269,7 +1276,7 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 				     strcmp(cached[i]->name, wire->name) == 0;
 		}
 		if (duplicate) {
-			result = -EBADMSG;
+			result = -EEXIST;
 		} else {
 			memset(data + size, 0, sizeof(*wire) - size);
 			const param_t *param = param_list_create_remote(
@@ -1287,9 +1294,45 @@ static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool fo
 			break;
 		}
 	}
-	/* Staged descriptors were never linked into the shared table. */
-	clear_remote_cache();
+	if (cached_count != cached_linked || cached_count == 0U) {
+		kfsw_param_table_lock();
+		clear_remote_cache();
+		kfsw_param_table_unlock();
+	}
 	return result == 0 ? -EBADMSG : result;
+}
+
+/* table zero asks for the whole node, anything else for that table alone. The
+ * cache is only complete when the whole node was asked for.
+ */
+static int refresh_table(uint16_t node, uint8_t table, int64_t deadline, bool force, bool resend)
+{
+	int result = validate_remote_node(node);
+
+	if (result != 0) {
+		return result;
+	}
+	if (!force && cached_node == node && (cache_complete || table_cached(table))) {
+		return 0;
+	}
+	bool joined = !force && can_join_cache(node, table);
+
+	for (;;) {
+		if (!joined) {
+			if (kfsw_param_table_lock_until(deadline) != 0) {
+				return -ETIMEDOUT;
+			}
+			clear_remote_cache();
+			cached_node = node;
+			kfsw_param_table_unlock();
+		}
+		result = receive_table(node, table, deadline, force, resend);
+		if (!joined || (result != -ENOSPC && result != -EEXIST)) {
+			return result == -EEXIST ? -EBADMSG : result;
+		}
+		/* No room beside the other tables, or one of them is out of date. */
+		joined = false;
+	}
 }
 
 int kfsw_param_remote_tables(uint16_t node, kfsw_param_table_visitor_t visitor, void *context)
@@ -1953,6 +1996,10 @@ static int visit_remote(uint16_t node, uint8_t table, kfsw_param_visitor_t visit
 	result = refresh_table(node, table, deadline, force, false);
 	if (result == -ENOTSUP && !force && table != 0U) {
 		result = refresh_table(node, 0U, deadline, false, false);
+		if (result == -ENOSPC) {
+			/* The silence may be a lost packet, so this is not final. */
+			result = -EAGAIN;
+		}
 	}
 	if (result != 0) {
 		return result;

@@ -219,24 +219,39 @@ static const struct kfsw_param_entry *lookup(const struct persist_entry *entry)
 	return kfsw_param_find_name(name);
 }
 
-/* Bound the duplicate check by the 64-entry file limit. Check raw names too,
- * even when a newer image no longer owns them. */
-static bool duplicate_name(const struct persist_entry *entry, size_t start)
+/* Bounded by the 64-entry file limit. The entries before end must be valid. */
+static bool has_name(const void *name, size_t name_size, size_t end)
 {
 	size_t offset = KFSW_PARAM_PERSIST_HEADER_SIZE;
 
-	while (offset < start) {
+	while (offset < end) {
 		uint8_t length = snapshot[offset];
 		uint16_t bytes = sys_get_be16(&snapshot[offset + 2U]);
 
 		offset += KFSW_PARAM_PERSIST_ENTRY_HEADER_SIZE;
-		if (length == entry->name_size &&
-		    memcmp(entry->name, snapshot + offset, length) == 0) {
+		if (length == name_size && memcmp(name, snapshot + offset, length) == 0) {
 			return true;
 		}
 		offset += length + bytes;
 	}
 	return false;
+}
+
+/* An image that did not know the new name yet can leave a parameter in the
+ * file under both names. The entry with the current name counts. */
+static const struct kfsw_param_entry *lookup_current(const struct persist_entry *entry, size_t size)
+{
+	const struct kfsw_param_entry *param = lookup(entry);
+
+	if (param == NULL) {
+		return NULL;
+	}
+	size_t length = strlen(param->info.name);
+
+	if (length == entry->name_size && memcmp(param->info.name, entry->name, length) == 0) {
+		return param;
+	}
+	return has_name(param->info.name, length, size) ? NULL : param;
 }
 
 static int validate_snapshot(size_t size, uint16_t *entry_count)
@@ -274,17 +289,28 @@ static int validate_snapshot(size_t size, uint16_t *entry_count)
 		return -EBADMSG;
 	}
 
-	struct kfsw_param_selection seen = {0};
-
+	/* Raw names must differ even when this image does not own them. */
 	for (uint16_t index = 0U; index < *entry_count; index++) {
 		struct persist_entry entry;
 		size_t start = offset;
 		int result = next_entry(snapshot, size, &offset, &entry);
 
-		if (result != 0 || duplicate_name(&entry, start)) {
+		if (result != 0 || has_name(entry.name, entry.name_size, start)) {
 			return -EBADMSG;
 		}
-		const struct kfsw_param_entry *param = lookup(&entry);
+	}
+	if (offset != size) {
+		return -EBADMSG;
+	}
+
+	struct kfsw_param_selection seen = {0};
+
+	offset = KFSW_PARAM_PERSIST_HEADER_SIZE;
+	for (uint16_t index = 0U; index < *entry_count; index++) {
+		struct persist_entry entry;
+
+		(void)next_entry(snapshot, size, &offset, &entry);
+		const struct kfsw_param_entry *param = lookup_current(&entry, size);
 
 		if (param != NULL) {
 			size_t slot = registry_index(param);
@@ -295,7 +321,7 @@ static int validate_snapshot(size_t size, uint16_t *entry_count)
 			kfsw_param_select(&seen, slot);
 		}
 	}
-	return (offset == size) ? 0 : -EBADMSG;
+	return 0;
 }
 
 /* The registry is immutable after initialization. The persistence mutex
@@ -376,7 +402,7 @@ static int walk_snapshot(size_t size, uint16_t entry_count, bool apply)
 		if (result != 0) {
 			return result;
 		}
-		param_entry = lookup(&entry);
+		param_entry = lookup_current(&entry, size);
 		if ((param_entry == NULL) || !kfsw_param_uses_snapshot(param_entry->info.flags)) {
 			kfsw_log_warning("Ignoring unknown or owner-managed snapshot entry");
 			continue;
@@ -542,7 +568,7 @@ int kfsw_param_persist_verify(const char *name)
 				result = status;
 				break;
 			}
-			if (lookup(&entry) == param) {
+			if (lookup_current(&entry, size) == param) {
 				result = compare_entry(param, &entry);
 				break;
 			}
