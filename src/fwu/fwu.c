@@ -144,7 +144,11 @@ static bool secondary_writable(void)
 	}
 	const int swap = mcuboot_swap_type();
 
-	return (swap == BOOT_SWAP_TYPE_NONE && secondary.magic == BOOT_MAGIC_UNSET) ||
+	/* A request cut short leaves a damaged magic. MCUboot starts no swap from
+	 * it and refuses a new request, so only an erase makes the slot usable.
+	 */
+	return (swap == BOOT_SWAP_TYPE_NONE &&
+		(secondary.magic == BOOT_MAGIC_UNSET || secondary.magic == BOOT_MAGIC_BAD)) ||
 	       (swap == BOOT_SWAP_TYPE_TEST && secondary.magic == BOOT_MAGIC_GOOD &&
 		test_requested);
 #else
