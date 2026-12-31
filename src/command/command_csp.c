@@ -40,6 +40,15 @@ static atomic_t server_started;
 static bool thread_started;
 
 #if CONFIG_KFSW_HEALTH
+#if defined(CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS) && CONFIG_KFSW_HK
+/* The slowest handler: hk_define waits 20 s for another definition, then lists
+ * the parameters of up to ten nodes.
+ */
+BUILD_ASSERT(CONFIG_KFSW_COMMAND_HEALTH_DEADLINE_MS >
+		     20000 + 10 * CONFIG_KFSW_PARAM_LIST_TIMEOUT_MS,
+	     "Raise KFSW_COMMAND_HEALTH_DEADLINE_MS with KFSW_PARAM_LIST_TIMEOUT_MS");
+#endif
+
 static uint8_t health_handle;
 static bool health_watching;
 

@@ -127,6 +127,7 @@ int kfsw_hk_server_start(void);
  *
  * Every parameter must exist and the values must fit one sample. If not, the
  * definition is refused and the previous one stays. Uses class 4 by default.
+ * -EBUSY means another definition kept reading its nodes for 20 s.
  */
 int kfsw_hk_define(uint8_t report, const struct kfsw_hk_entry *entries, size_t count);
 
