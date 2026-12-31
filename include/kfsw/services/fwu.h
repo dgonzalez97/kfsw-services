@@ -62,6 +62,7 @@ struct kfsw_golden_update_status {
 	/** 0 idle, 1 accepted/writing, 2 completed, 3 failed/refused. */
 	uint8_t state;
 };
+/** Read the evidence without waiting for a running update. */
 void kfsw_golden_update_get_status(struct kfsw_golden_update_status *status);
 #endif
 

@@ -742,25 +742,38 @@ int kfsw_fwu_session_verify(const struct kfsw_fwu_handle *handle, struct kfsw_fw
 
 #if CONFIG_KFSW_GOLDEN_UPDATE
 static struct kfsw_golden_update_status golden_status;
+/* Apart from fwu_lock, which is held through an erase and a copy. Parameter
+ * samples read this under the parameter lock and must not wait for either.
+ */
+static K_MUTEX_DEFINE(golden_status_lock);
 
 void kfsw_golden_update_get_status(struct kfsw_golden_update_status *status)
 {
-	k_mutex_lock(&fwu_lock, K_FOREVER);
+	k_mutex_lock(&golden_status_lock, K_FOREVER);
 	*status = golden_status;
-	k_mutex_unlock(&fwu_lock);
+	k_mutex_unlock(&golden_status_lock);
 }
 
 static void golden_report(uint8_t state, int result)
 {
+	uint32_t attempts;
+
+	k_mutex_lock(&golden_status_lock, K_FOREVER);
 	golden_status.state = state;
 	golden_status.result = result;
-	kfsw_log_info("Golden update state %u result %d attempt %u", state, result,
-		      golden_status.attempts);
+	if (state == 2U) {
+		golden_status.completed++;
+	} else if (state == 3U) {
+		golden_status.failed++;
+	}
+	attempts = golden_status.attempts;
+	k_mutex_unlock(&golden_status_lock);
+	kfsw_log_info("Golden update state %u result %d attempt %u", state, result, attempts);
 #if CONFIG_KFSW_EVENT
 	uint8_t payload[9];
 	payload[0] = state;
 	sys_put_be32((uint32_t)result, payload + 1);
-	sys_put_be32(golden_status.attempts, payload + 5);
+	sys_put_be32(attempts, payload + 5);
 	kfsw_event_emit(KFSW_EVENT_SOURCE_FWU, KFSW_EVENT_FWU_GOLDEN,
 			state == 3U ? KFSW_EVENT_ERROR : KFSW_EVENT_INFO, payload, sizeof(payload));
 #endif
@@ -784,7 +797,9 @@ int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
 	if (result == 0 && fwu_state.state == KFSW_FWU_GOLDEN_READY) {
 		return fwu_snapshot_unlock(0, status);
 	}
+	k_mutex_lock(&golden_status_lock, K_FOREVER);
 	golden_status.attempts++;
+	k_mutex_unlock(&golden_status_lock);
 	if (result == 0 && (IS_ENABLED(CONFIG_KFSW_GOLDEN_IMAGE) || !boot_is_img_confirmed() ||
 			    mcuboot_swap_type() != BOOT_SWAP_TYPE_NONE)) {
 		result = -EBUSY;
@@ -814,10 +829,8 @@ int kfsw_fwu_session_golden(const struct kfsw_fwu_handle *handle,
 		flash_area_close(stage);
 	}
 	if (result == 0) {
-		golden_status.completed++;
 		golden_report(2U, 0);
 	} else {
-		golden_status.failed++;
 		golden_report(3U, result);
 	}
 	return fwu_snapshot_unlock(result, status);
