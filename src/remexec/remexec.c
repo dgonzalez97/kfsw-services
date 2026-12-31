@@ -372,18 +372,17 @@ void kfsw_remexec_list_local(const char *prefix, struct kfsw_remexec_reply *repl
 
 	for (size_t index = 0U; index < service.count; index++) {
 		const struct kfsw_remexec_entry *entry = &service.entries[index];
-		char line[KFSW_REMEXEC_COMMAND_MAX + KFSW_REMEXEC_REFUSAL_MAX];
 
 		if (narrowed && !matches_or_extends(entry->command, prefix)) {
 			continue;
 		}
 		matches++;
+		append(reply, entry->command);
 		if (narrowed) {
-			(void)snprintk(line, sizeof(line), "%s\t%s\n", entry->command, entry->help);
-		} else {
-			(void)snprintk(line, sizeof(line), "%s\n", entry->command);
+			append(reply, "\t");
+			append(reply, entry->help);
 		}
-		append(reply, line);
+		append(reply, "\n");
 	}
 
 	/* An empty allowlist answers with an empty listing: a node that never
