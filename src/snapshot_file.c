@@ -8,6 +8,8 @@
 
 #include <kfsw/services/snapshot.h>
 
+#include "snapshot_file.h"
+
 /* fs_write is allowed to write less than it was given. */
 static int write_all(struct fs_file_t *file, const uint8_t *data, size_t size)
 {
@@ -88,4 +90,53 @@ int kfsw_snapshot_write(const char *path, const char *temporary_path, const uint
 	}
 	return kfsw_snapshot_finish(&file, path, temporary_path,
 				    kfsw_snapshot_append(&file, data, size));
+}
+
+/* fs_read is allowed to return less than it was asked for. */
+static int read_to_end(struct fs_file_t *file, uint8_t *buffer, size_t capacity, size_t *size)
+{
+	uint8_t extra;
+	size_t offset = 0U;
+	ssize_t count;
+
+	while (offset < capacity) {
+		count = fs_read(file, &buffer[offset], capacity - offset);
+		if (count <= 0) {
+			*size = offset;
+			return (int)count;
+		}
+		offset += (size_t)count;
+	}
+	*size = offset;
+	count = fs_read(file, &extra, 1U);
+	return (count > 0) ? -EFBIG : (int)count;
+}
+
+int kfsw_snapshot_read(const char *path, uint8_t *buffer, size_t capacity, size_t *size)
+{
+	struct fs_dirent entry;
+	struct fs_file_t file;
+	size_t length;
+	int close_result;
+	int result;
+
+	/* Unlike fs_open, fs_stat does not log an error for a missing file. */
+	result = fs_stat(path, &entry);
+	if (result != 0) {
+		return result;
+	}
+	fs_file_t_init(&file);
+	result = fs_open(&file, path, FS_O_READ);
+	if (result != 0) {
+		return result;
+	}
+	result = read_to_end(&file, buffer, capacity, &length);
+	close_result = fs_close(&file);
+	if (result == 0) {
+		result = close_result;
+	}
+	if (result == 0) {
+		*size = length;
+	}
+	return result;
 }

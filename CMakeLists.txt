@@ -19,7 +19,7 @@ if(CONFIG_KFSW_LOG_REMOTE)
     list(APPEND kfsw_services_sources src/log_remote.c)
 endif()
 
-# Atomic snapshot writes, shared by parameters, housekeeping and table dumps.
+# Atomic snapshot writes and whole-file reads, shared by parameters, housekeeping and table dumps.
 if(CONFIG_KFSW_STORAGE OR CONFIG_KFSW_PARAM_PERSISTENCE OR CONFIG_KFSW_HK_PERSISTENCE OR CONFIG_KFSW_TABLE)
     list(APPEND kfsw_services_sources src/snapshot_file.c)
 endif()

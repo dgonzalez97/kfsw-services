@@ -15,6 +15,7 @@
 #include <kfsw/services/snapshot.h>
 #include <kfsw/services/parameter.h>
 
+#include "../snapshot_file.h"
 #include "parameter_budget.h"
 #include "param_wire.h"
 #include "parameter_internal.h"
@@ -176,24 +177,6 @@ static int check_budget(size_t snapshot_size)
 		kfsw_log_error("PARAM: a snapshot needs %u bytes and %u are free",
 			       (unsigned int)snapshot_size, (unsigned int)storage.free_bytes);
 		return -ENOSPC;
-	}
-	return 0;
-}
-
-static int read_all(struct fs_file_t *file, uint8_t *data, size_t size)
-{
-	size_t offset = 0U;
-
-	while (offset < size) {
-		ssize_t bytes_read = fs_read(file, &data[offset], size - offset);
-
-		if (bytes_read < 0) {
-			return (int)bytes_read;
-		}
-		if (bytes_read == 0) {
-			return -EMSGSIZE;
-		}
-		offset += (size_t)bytes_read;
 	}
 	return 0;
 }
@@ -372,10 +355,8 @@ out:
 
 static int persist_load(void)
 {
-	struct fs_dirent entry;
-	struct fs_file_t file;
+	size_t size;
 	uint16_t entry_count;
-	int close_result;
 	int result;
 
 	if (!kfsw_param_is_initialized() || !kfsw_storage_is_ready()) {
@@ -384,38 +365,20 @@ static int persist_load(void)
 
 	k_mutex_lock(&kfsw_param_persist_lock, K_FOREVER);
 	(void)fs_unlink(KFSW_PARAM_PERSIST_TEMP_PATH);
-	result = fs_stat(KFSW_PARAM_PERSIST_PATH, &entry);
-	if (result != 0) {
-		goto out;
-	}
-	if ((entry.type != FS_DIR_ENTRY_FILE) || (entry.size < KFSW_PARAM_PERSIST_HEADER_SIZE) ||
-	    (entry.size > sizeof(snapshot))) {
+	result = kfsw_snapshot_read(KFSW_PARAM_PERSIST_PATH, snapshot, sizeof(snapshot), &size);
+	if ((result == -EFBIG) || (result == -EISDIR)) {
 		result = -EMSGSIZE;
-		goto out;
-	}
-
-	fs_file_t_init(&file);
-	result = fs_open(&file, KFSW_PARAM_PERSIST_PATH, FS_O_READ);
-	if (result != 0) {
-		goto out;
-	}
-	result = read_all(&file, snapshot, entry.size);
-	close_result = fs_close(&file);
-	if (result == 0) {
-		result = close_result;
 	}
 	if (result == 0) {
-		result = validate_snapshot(entry.size, &entry_count);
+		result = validate_snapshot(size, &entry_count);
 	}
 	if (result == 0) {
-		result = apply_snapshot(entry.size, entry_count);
+		result = apply_snapshot(size, entry_count);
 	}
 	if (result == 0) {
 		/* Also recorded on load, so the size is known right after boot. */
-		atomic_set(&snapshot_bytes, (atomic_val_t)entry.size);
+		atomic_set(&snapshot_bytes, (atomic_val_t)size);
 	}
-
-out:
 	k_mutex_unlock(&kfsw_param_persist_lock);
 	return result;
 }

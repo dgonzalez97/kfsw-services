@@ -23,6 +23,7 @@
 
 #include "../parameter/param_wire.h"
 #include "../parameter/parameter_internal.h"
+#include "../snapshot_file.h"
 
 /*
  * File layout, the same shape as the parameter snapshot so one decoder reads
@@ -111,58 +112,13 @@ static void report_event(enum kfsw_table_event id, uint8_t table, uint16_t entri
 #endif
 }
 
-/* fs_read is allowed to return less than it was asked for. */
-static int read_all(struct fs_file_t *file, uint8_t *data, size_t size)
-{
-	size_t offset = 0U;
-
-	while (offset < size) {
-		ssize_t read = fs_read(file, &data[offset], size - offset);
-
-		if (read < 0) {
-			return (int)read;
-		}
-		if (read == 0) {
-			return -EBADMSG;
-		}
-		offset += (size_t)read;
-	}
-	return 0;
-}
-
 static int read_image(const char *path, size_t *size)
 {
-	struct fs_dirent entry;
-	struct fs_file_t file;
-	int result;
-	int close_result;
+	int result =
+		kfsw_snapshot_read(path, table_scratch.image, sizeof(table_scratch.image), size);
 
-	result = fs_stat(path, &entry);
-	if (result != 0) {
-		return result;
-	}
-	if (entry.type != FS_DIR_ENTRY_FILE) {
+	if ((result == -EISDIR) || ((result == 0) && (*size < KFSW_TABLE_HEADER_SIZE))) {
 		return -EBADMSG;
-	}
-	if (entry.size < KFSW_TABLE_HEADER_SIZE) {
-		return -EBADMSG;
-	}
-	if (entry.size > sizeof(table_scratch.image)) {
-		return -EFBIG;
-	}
-
-	fs_file_t_init(&file);
-	result = fs_open(&file, path, FS_O_READ);
-	if (result != 0) {
-		return result;
-	}
-	result = read_all(&file, table_scratch.image, (size_t)entry.size);
-	close_result = fs_close(&file);
-	if (result == 0) {
-		result = close_result;
-	}
-	if (result == 0) {
-		*size = (size_t)entry.size;
 	}
 	return result;
 }

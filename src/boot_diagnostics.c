@@ -19,6 +19,8 @@
 #include <zephyr/storage/flash_map.h>
 #endif
 
+#include "snapshot_file.h"
+
 #define RECORD_MAGIC_SIZE 4U
 #define RECORD_IMAGE_OFFSET 4U
 #define RECORD_ATTEMPTS_OFFSET 36U
@@ -68,36 +70,11 @@ static int quarantine_record(int reason)
 
 static int load_record(uint8_t *record)
 {
-	struct fs_file_t file;
-	uint8_t extra;
-	size_t offset = 0U;
-	int result;
+	size_t size;
+	int result = kfsw_snapshot_read(RECORD_PATH, record, RECORD_SIZE, &size);
 
-	fs_file_t_init(&file);
-	result = fs_open(&file, RECORD_PATH, FS_O_READ);
-	if (result != 0) {
-		return result;
-	}
-	while (offset < RECORD_SIZE) {
-		ssize_t count = fs_read(&file, &record[offset], RECORD_SIZE - offset);
-
-		if (count <= 0) {
-			result = count < 0 ? (int)count : -EBADMSG;
-			break;
-		}
-		offset += (size_t)count;
-	}
-	if (result == 0) {
-		ssize_t count = fs_read(&file, &extra, 1U);
-
-		if (count != 0) {
-			result = count < 0 ? (int)count : -EBADMSG;
-		}
-	}
-	int close_result = fs_close(&file);
-
-	if (result == 0) {
-		result = close_result;
+	if ((result == -EFBIG) || ((result == 0) && (size != RECORD_SIZE))) {
+		return -EBADMSG;
 	}
 	if (result != 0) {
 		return result;

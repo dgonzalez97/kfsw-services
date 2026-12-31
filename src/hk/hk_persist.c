@@ -19,6 +19,7 @@
 #include <kfsw/comms/csp.h>
 #endif
 
+#include "../snapshot_file.h"
 #include "hk_internal.h"
 
 #if CONFIG_KFSW_HK_PERSISTENCE
@@ -208,39 +209,26 @@ static int save_snapshot(uint64_t *revision)
  */
 static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 {
-	struct fs_file_t file;
-	struct fs_dirent info;
 	size_t offset = KFSW_HK_PERSIST_HEADER_SIZE;
+	size_t size;
 	uint16_t expected;
 	uint32_t stored_crc;
 	uint32_t actual_crc;
 	uint8_t version;
 	size_t report_header;
 	size_t entry_size;
-	ssize_t read;
 	int result;
 
 	*lost = 0U;
 	if (!kfsw_storage_is_ready()) {
 		return -ENODEV;
 	}
-	result = fs_stat(KFSW_HK_PERSIST_PATH, &info);
-	if (result != 0) {
-		return result;
-	}
-	if ((info.size < KFSW_HK_PERSIST_HEADER_SIZE) || (info.size > sizeof(blob))) {
+	result = kfsw_snapshot_read(KFSW_HK_PERSIST_PATH, blob, sizeof(blob), &size);
+	if ((result == -EISDIR) || ((result == 0) && (size < KFSW_HK_PERSIST_HEADER_SIZE))) {
 		return -EFBIG;
 	}
-
-	fs_file_t_init(&file);
-	result = fs_open(&file, KFSW_HK_PERSIST_PATH, FS_O_READ);
 	if (result != 0) {
 		return result;
-	}
-	read = fs_read(&file, blob, info.size);
-	(void)fs_close(&file);
-	if (read != (ssize_t)info.size) {
-		return -EIO;
 	}
 
 	if (memcmp(blob, KFSW_HK_PERSIST_MAGIC, KFSW_HK_PERSIST_MAGIC_SIZE) != 0) {
@@ -260,7 +248,7 @@ static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 
 	stored_crc = sys_get_be32(&blob[KFSW_HK_PERSIST_CRC_OFFSET]);
 	sys_put_be32(0U, &blob[KFSW_HK_PERSIST_CRC_OFFSET]);
-	actual_crc = crc32_ieee(blob, (size_t)info.size);
+	actual_crc = crc32_ieee(blob, size);
 	if (actual_crc != stored_crc) {
 		kfsw_log_warning("HK: saved definitions failed their checksum");
 		return -EBADMSG;
@@ -277,7 +265,7 @@ static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 		uint8_t report;
 		uint8_t count;
 
-		if (offset + report_header > info.size) {
+		if (offset + report_header > size) {
 			return -EBADMSG;
 		}
 		report = blob[offset];
@@ -316,7 +304,7 @@ static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 			return -ERANGE;
 		}
 		offset += report_header;
-		if (offset + count * entry_size > info.size) {
+		if (offset + count * entry_size > size) {
 			return -EBADMSG;
 		}
 		for (uint8_t entry = 0; entry < count; entry++) {
@@ -345,7 +333,7 @@ static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 		}
 		item->definition.retrieval_class = retrieval_class;
 	}
-	return offset == info.size ? 0 : -EBADMSG;
+	return offset == size ? 0 : -EBADMSG;
 }
 
 /*
