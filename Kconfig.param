@@ -117,9 +117,11 @@ config KFSW_PARAM_REMOTE_POOL_SIZE
 	range 5 512
 	default KFSW_PARAM_MAX_DEFINITIONS
 	help
-	  Remote parameter descriptors cached without dynamic memory. It has to
-	  hold the largest table set a node lists, or the download fails with
-	  -ENOSPC.
+	  Remote parameter descriptors cached without dynamic memory, about 200
+	  bytes each. A listing asks for one table at a time, so it has to hold
+	  the largest table of a node, or the download fails with -ENOSPC. Only
+	  an older node, which cannot be asked for one name or table, needs room
+	  for all its parameters.
 
 config KFSW_PARAM_TIMEOUT_MS
 	int "Remote parameter timeout in milliseconds"

@@ -9,7 +9,7 @@ config KFSW_NODE_PIN
 	  parameters, set its clock and, where KFSW_GOLDEN_UPDATE allows it,
 	  replace Golden. The sender's node number and link do not matter.
 	  Four digits; the build refuses anything else, and 0000 too. The
-	  default is for testing. The PIN is part of the image and cannot be
+	  default is for testing, and the build warns about it. The PIN is part of the image and cannot be
 	  read or changed at run time. It travels in clear, so it is no
 	  protection against someone listening on the link.
 
