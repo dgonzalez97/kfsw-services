@@ -126,13 +126,31 @@ void kfsw_hk_store_set_period(uint8_t report, uint32_t period_ms)
 	}
 }
 
+/* Make the file for a store that is not running. */
+static int start_file(uint8_t report, uint16_t record_size)
+{
+	struct kfsw_storage_info storage;
+	uint32_t needed = (uint32_t)kfsw_hk_store_bytes_needed(record_size);
+	int result = kfsw_storage_get_info(&storage);
+
+	if (result != 0) {
+		return result;
+	}
+	/* Refuse a store that won't fit now, not when the filesystem fills. */
+	if ((uint64_t)needed > storage.free_bytes) {
+		kfsw_log_warning("HK: report %u needs %u bytes and %u are free", report, needed,
+				 (uint32_t)storage.free_bytes);
+		return -ENOSPC;
+	}
+	return create_file(report, record_size);
+}
+
 int kfsw_hk_store_configure(uint8_t report, uint32_t interval_ms, uint32_t period_ms,
 			    uint16_t record_size)
 {
-	struct kfsw_storage_info storage;
-	uint32_t needed;
+	struct fs_dirent info;
+	char path[64];
 	uint64_t every;
-	int result;
 
 	if (report >= ARRAY_SIZE(stores)) {
 		return -EINVAL;
@@ -150,21 +168,16 @@ int kfsw_hk_store_configure(uint8_t report, uint32_t interval_ms, uint32_t perio
 		return -ERANGE;
 	}
 
-	/* Refuse a store that won't fit now, not when the filesystem fills. */
-	needed = (uint32_t)kfsw_hk_store_bytes_needed(record_size);
-	result = kfsw_storage_get_info(&storage);
-	if (result != 0) {
-		return result;
-	}
-	if ((uint64_t)needed > storage.free_bytes) {
-		kfsw_log_warning("HK: report %u needs %u bytes and %u are free", report, needed,
-				 (uint32_t)storage.free_bytes);
-		return -ENOSPC;
-	}
+	/* A store already running keeps its file: only the interval changes. */
+	kfsw_hk_store_path(report, path, sizeof(path));
+	if (!stores[report].open || (stores[report].record_size != record_size) ||
+	    (fs_stat(path, &info) != 0)) {
+		int result = start_file(report, record_size);
 
-	result = create_file(report, record_size);
-	if (result != 0) {
-		return result;
+		if (result != 0) {
+			return result;
+		}
+		stores[report].pending = 0U;
 	}
 
 	/* Batch as many collections as fit in the interval, capped at the ring depth. */
@@ -178,7 +191,6 @@ int kfsw_hk_store_configure(uint8_t report, uint32_t interval_ms, uint32_t perio
 	stores[report].interval_ms = interval_ms;
 	stores[report].every_n = batch_size(interval_ms, period_ms);
 	stores[report].record_size = record_size;
-	stores[report].pending = 0U;
 	stores[report].open = true;
 
 	if (interval_ms < CONFIG_KFSW_HK_STORE_ADVISED_MS) {

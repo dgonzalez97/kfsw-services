@@ -196,7 +196,8 @@ void kfsw_hk_set_enabled(bool enabled);
  * @brief Store a report's samples in a file, written every @p interval_ms.
  *
  * The interval is capped by the ring depth so no sample is overwritten before
- * it is written.
+ * it is written. A store that is already running keeps its samples when the
+ * interval changes.
  *
  * @param report Report index.
  * @param interval_ms Milliseconds between writes, or 0 to keep samples in RAM.
