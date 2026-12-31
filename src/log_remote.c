@@ -302,28 +302,16 @@ K_THREAD_DEFINE(kfsw_log_remote_thread, CONFIG_KFSW_LOG_REMOTE_STACK_SIZE, log_s
 
 int kfsw_log_remote_server_start(void)
 {
-	struct kfsw_csp_info info;
 	int result = 0;
 
 	k_mutex_lock(&start_lock, K_FOREVER);
 	if (running) {
 		goto done;
 	}
-	(void)kfsw_csp_get_info(&info);
-	if (!info.initialized || !info.router_running) {
-		result = -ENETDOWN;
-		goto done;
-	}
-	memset(&log_socket, 0, sizeof(log_socket));
-	log_socket.opts = CSP_SO_CRC32REQ;
-	if (csp_listen(&log_socket, 1U) != CSP_ERR_NONE) {
-		(void)csp_socket_close(&log_socket);
-		result = -EIO;
-		goto done;
-	}
-	if (csp_bind(&log_socket, CONFIG_KFSW_LOG_REMOTE_PORT) != CSP_ERR_NONE) {
-		(void)csp_socket_close(&log_socket);
-		result = -EADDRINUSE;
+	result = kfsw_csp_listen(&log_socket, CONFIG_KFSW_LOG_REMOTE_PORT, CSP_SO_CRC32REQ);
+	if (result != 0) {
+		/* This service has always reported a stopped router as -ENETDOWN. */
+		result = (result == -EACCES) ? -ENETDOWN : result;
 		goto done;
 	}
 	running = true;

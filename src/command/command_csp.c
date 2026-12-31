@@ -211,7 +211,6 @@ K_THREAD_DEFINE(kfsw_command_server_thread, CONFIG_KFSW_COMMAND_SERVER_STACK_SIZ
 
 int kfsw_command_server_start(void)
 {
-	struct kfsw_csp_info csp_info;
 	int result;
 
 	if (!kfsw_command_is_initialized()) {
@@ -220,22 +219,10 @@ int kfsw_command_server_start(void)
 	if (atomic_get(&server_started) != 0) {
 		return 0;
 	}
-	(void)kfsw_csp_get_info(&csp_info);
-	if (!csp_info.initialized || !csp_info.router_running) {
-		return -EACCES;
-	}
-
-	memset(&command_socket, 0, sizeof(command_socket));
-	command_socket.opts = CSP_SO_CRC32REQ | KFSW_CSP_AUTHENTICATED_SOCKET;
-	result = csp_listen(&command_socket, 1U);
-	if (result != CSP_ERR_NONE) {
-		(void)csp_socket_close(&command_socket);
-		return -EIO;
-	}
-	result = csp_bind(&command_socket, CONFIG_KFSW_COMMAND_CSP_PORT);
-	if (result != CSP_ERR_NONE) {
-		(void)csp_socket_close(&command_socket);
-		return -EADDRINUSE;
+	result = kfsw_csp_listen(&command_socket, CONFIG_KFSW_COMMAND_CSP_PORT,
+				 CSP_SO_CRC32REQ | KFSW_CSP_AUTHENTICATED_SOCKET);
+	if (result != 0) {
+		return result;
 	}
 	atomic_set(&server_started, 1);
 	if (!thread_started) {

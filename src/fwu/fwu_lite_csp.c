@@ -159,7 +159,6 @@ static void server_entry(void *first, void *second, void *third)
 
 int kfsw_fwu_lite_server_start(void)
 {
-	struct kfsw_csp_info info;
 	int result;
 
 	k_mutex_lock(&server_start_lock, K_FOREVER);
@@ -167,21 +166,8 @@ int kfsw_fwu_lite_server_start(void)
 		result = -EALREADY;
 		goto out;
 	}
-	(void)kfsw_csp_get_info(&info);
-	if (!info.initialized || !info.router_running) {
-		result = -EACCES;
-		goto out;
-	}
-	memset(&server_socket, 0, sizeof(server_socket));
-	server_socket.opts = SOCKET_OPTIONS;
-	if (csp_listen(&server_socket, 1U) != CSP_ERR_NONE) {
-		(void)csp_socket_close(&server_socket);
-		result = -EIO;
-		goto out;
-	}
-	if (csp_bind(&server_socket, CONFIG_KFSW_FWU_LITE_CSP_PORT) != CSP_ERR_NONE) {
-		(void)csp_socket_close(&server_socket);
-		result = -EADDRINUSE;
+	result = kfsw_csp_listen(&server_socket, CONFIG_KFSW_FWU_LITE_CSP_PORT, SOCKET_OPTIONS);
+	if (result != 0) {
 		goto out;
 	}
 
@@ -191,7 +177,6 @@ int kfsw_fwu_lite_server_start(void)
 	k_thread_name_set(&server_thread, "kfsw_fwu_lite");
 	server_running = true;
 	k_thread_start(&server_thread);
-	result = 0;
 out:
 	k_mutex_unlock(&server_start_lock);
 	return result;

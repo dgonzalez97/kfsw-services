@@ -128,28 +128,17 @@ K_THREAD_DEFINE(kfsw_hk_server_thread, CONFIG_KFSW_HK_SERVER_STACK_SIZE, hk_serv
 /* Bound here so a port in use is reported to the caller. */
 static int server_start(void)
 {
-	struct kfsw_csp_info csp_info;
 	int result;
 
 	if (running) {
 		return 0;
 	}
-	(void)kfsw_csp_get_info(&csp_info);
-	if (!kfsw_hk_is_ready() || !csp_info.initialized || !csp_info.router_running) {
+	if (!kfsw_hk_is_ready()) {
 		return -EACCES;
 	}
-
-	memset(&hk_socket, 0, sizeof(hk_socket));
-	hk_socket.opts = CSP_SO_CRC32REQ;
-	result = csp_listen(&hk_socket, 1U);
-	if (result != CSP_ERR_NONE) {
-		(void)csp_socket_close(&hk_socket);
-		return -EIO;
-	}
-	result = csp_bind(&hk_socket, CONFIG_KFSW_HK_CSP_PORT);
-	if (result != CSP_ERR_NONE) {
-		(void)csp_socket_close(&hk_socket);
-		return -EADDRINUSE;
+	result = kfsw_csp_listen(&hk_socket, CONFIG_KFSW_HK_CSP_PORT, CSP_SO_CRC32REQ);
+	if (result != 0) {
+		return result;
 	}
 
 	running = true;
