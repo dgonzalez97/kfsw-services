@@ -319,6 +319,9 @@ int kfsw_param_get(const char *name, struct kfsw_param_value *value);
 /** Write a local parameter after exact type and size validation. */
 int kfsw_param_set(const char *name, const struct kfsw_param_value *value);
 
+/** Validate and apply a local value without initiating a snapshot write. */
+int kfsw_param_set_volatile(const char *name, const struct kfsw_param_value *value);
+
 /**
  * @brief Read a parameter by its wire ID. Samples the value like kfsw_param_get().
  */
@@ -422,6 +425,19 @@ const char *kfsw_param_mode_name(uint32_t flags);
 /** Save snapshot-backed parameters atomically. Owner stores are separate. */
 int kfsw_param_persist_save(void);
 
+/** Update one snapshot-backed value, preserving all other saved entries. */
+int kfsw_param_persist_save_one(const char *name);
+
+/** True if the last load applied this value, including through its former name. */
+bool kfsw_param_persist_restored(const char *name);
+
+/**
+ * Compare the current value against a fresh, validated read of the snapshot.
+ * Returns zero on a match, -ENOENT for an absent value, -ESTALE for a
+ * mismatch, or a negative error if the record cannot be checked.
+ */
+int kfsw_param_persist_verify(const char *name);
+
 /**
  * Load a valid snapshot, ignoring unknown names and incompatible entries.
  * A snapshot holds only persistent values, and registration refuses a
@@ -444,7 +460,7 @@ int kfsw_param_persist_clear(void);
  */
 int kfsw_param_persist_table_count(uint8_t table, uint16_t *count);
 
-/** Space the last built snapshot occupied, in bytes. */
+/** Space the last successfully written or loaded snapshot occupied, in bytes. */
 uint32_t kfsw_param_persist_bytes(void);
 
 /** Most space a snapshot is allowed to occupy, in bytes. */

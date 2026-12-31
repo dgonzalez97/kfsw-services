@@ -321,7 +321,8 @@ static void notify_changed(const struct kfsw_param_entry *entry,
 }
 
 /* Accumulate accepted writes until the end of one remote request under the table lock. */
-static atomic_t persistent_accepted;
+static bool persistent_accepted;
+static struct kfsw_param_selection accepted;
 
 void kfsw_param_value_accepted(uint16_t id)
 {
@@ -331,14 +332,27 @@ void kfsw_param_value_accepted(uint16_t id)
 	if (entry != NULL && kfsw_param_read_stored_entry(entry, &value) == 0) {
 		notify_changed(entry, &value);
 		if (kfsw_param_uses_snapshot(entry->info.flags)) {
-			atomic_set(&persistent_accepted, 1);
+			persistent_accepted = true;
+			kfsw_param_select(&accepted, (size_t)(entry - parameter_table));
 		}
 	}
 }
 
+bool kfsw_param_take_changes(struct kfsw_param_selection *selection)
+{
+	bool changed = persistent_accepted;
+
+	if (selection != NULL) {
+		*selection = accepted;
+	}
+	persistent_accepted = false;
+	memset(&accepted, 0, sizeof(accepted));
+	return changed;
+}
+
 bool kfsw_param_take_persistent_accepted(void)
 {
-	return atomic_set(&persistent_accepted, 0) != 0;
+	return kfsw_param_take_changes(NULL);
 }
 
 static struct kfsw_param_table_info *find_table(uint8_t id)
@@ -684,8 +698,11 @@ int kfsw_param_get_by_id(uint16_t id, struct kfsw_param_value *value)
 	return result;
 }
 
-int kfsw_param_set(const char *name, const struct kfsw_param_value *value)
+static int set_value(const char *name, const struct kfsw_param_value *value, bool autosave)
 {
+#if !CONFIG_KFSW_PARAM_PERSISTENCE
+	ARG_UNUSED(autosave);
+#endif
 	const struct kfsw_param_entry *entry;
 	int result;
 
@@ -710,7 +727,7 @@ int kfsw_param_set(const char *name, const struct kfsw_param_value *value)
 	}
 #if CONFIG_KFSW_PARAM_PERSISTENCE
 	/* Decide with the accepted value still protected. Save after unlocking. */
-	bool save = result == 0 && kfsw_param_uses_snapshot(entry->info.flags) &&
+	bool save = autosave && result == 0 && kfsw_param_uses_snapshot(entry->info.flags) &&
 		    kfsw_param_autosave_enabled();
 #endif
 	kfsw_param_table_unlock();
@@ -720,13 +737,23 @@ int kfsw_param_set(const char *name, const struct kfsw_param_value *value)
 		kfsw_log_info("PARAM: %s set (%s)", name, kfsw_param_mode_name(entry->info.flags));
 #if CONFIG_KFSW_PARAM_PERSISTENCE
 		if (save) {
-			(void)kfsw_param_persist_save();
+			(void)kfsw_param_persist_save_one(name);
 		}
 #endif
 	} else {
 		kfsw_log_warning("PARAM: %s refused: %d", name, result);
 	}
 	return result;
+}
+
+int kfsw_param_set(const char *name, const struct kfsw_param_value *value)
+{
+	return set_value(name, value, true);
+}
+
+int kfsw_param_set_volatile(const char *name, const struct kfsw_param_value *value)
+{
+	return set_value(name, value, false);
 }
 
 #if CONFIG_KFSW_PARAM_PERSISTENCE
