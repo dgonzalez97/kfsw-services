@@ -83,8 +83,9 @@ struct kfsw_hk_stats {
 	int last_save_error;
 	/**
 	 * -EAGAIN while an older file waits for another node to give its widths.
-	 * -ESTALE when a saved report names a parameter that no longer exists: the
-	 * other reports are restored, and the file is kept until the next save.
+	 * -ESTALE when a saved report names a parameter that no longer exists, or
+	 * its store file cannot be continued: the rest is restored, and the file is
+	 * kept until the next save.
 	 */
 	int last_load_error;
 	uint32_t failures;

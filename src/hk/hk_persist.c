@@ -348,25 +348,26 @@ static int stage_snapshot(bool ask_nodes, uint16_t *lost)
 	return offset == info.size ? 0 : -EBADMSG;
 }
 
-/* The caller holds the config lock through kfsw_hk_restore_begin(). */
-static int commit_snapshot(void)
+/*
+ * A store that cannot be continued costs only itself: its file is left alone, its
+ * report comes back without it, and it is counted in lost. The caller holds the
+ * config lock through kfsw_hk_restore_begin().
+ */
+static void commit_snapshot(uint16_t *lost)
 {
-#if CONFIG_KFSW_HK_STORE
-	int result;
-#endif
-
 	/* Prepare every store without replacing an existing sample file. */
 	kfsw_hk_storage_lock();
 #if CONFIG_KFSW_HK_STORE
 	for (size_t index = 0; index < ARRAY_SIZE(restored); index++) {
 		const struct restored_report *item = &restored[index];
-
-		result = kfsw_hk_store_restore_prepare(
+		int result = kfsw_hk_store_restore_prepare(
 			(uint8_t)index, item->store_ms, item->period_ms,
 			KFSW_HK_HEADER_SIZE + item->definition.payload_bytes);
+
 		if (result != 0) {
-			kfsw_hk_storage_unlock();
-			return result;
+			kfsw_log_warning("HK: report %u comes back without its store (%d)",
+					 (unsigned int)index, result);
+			(*lost)++;
 		}
 	}
 #endif
@@ -382,10 +383,11 @@ static int commit_snapshot(void)
 	}
 #if CONFIG_KFSW_HK_STORE
 	kfsw_hk_store_restore_commit();
+#else
+	ARG_UNUSED(lost);
 #endif
 	kfsw_hk_unlock();
 	kfsw_hk_storage_unlock();
-	return 0;
 }
 
 int kfsw_hk_persist_save(void)
@@ -410,7 +412,7 @@ int kfsw_hk_persist_load(void)
 	k_mutex_lock(&file_lock, K_FOREVER);
 	result = stage_snapshot(false, &lost);
 	if (result == 0) {
-		result = commit_snapshot();
+		commit_snapshot(&lost);
 	}
 	kfsw_hk_restore_end(result, lost != 0U);
 	k_mutex_unlock(&file_lock);
@@ -445,12 +447,12 @@ void kfsw_hk_persist_resolve(void)
 		/* Someone changed or saved the settings meanwhile; theirs stay. */
 		result = -ECANCELED;
 	} else if (result == 0) {
-		result = commit_snapshot();
+		commit_snapshot(&lost);
 	}
 	kfsw_hk_restore_end(result, lost != 0U);
 	if (result == 0 && lost != 0U) {
-		/* Saving now would drop the reports that were left out. */
-		kfsw_log_warning("HK: %u saved reports left out; the file is kept", lost);
+		/* Saving now would drop what was left out. */
+		kfsw_log_warning("HK: %u saved reports or stores left out; the file is kept", lost);
 	} else if (result == 0) {
 		kfsw_log_info("HK: saved reports restored, now with their widths");
 		(void)kfsw_hk_persist_save();

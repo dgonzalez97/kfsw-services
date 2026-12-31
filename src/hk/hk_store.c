@@ -344,6 +344,7 @@ int kfsw_hk_store_restore_prepare(uint8_t report, uint32_t interval_ms, uint32_t
 		}
 	}
 	if (result != 0) {
+		restored_sequences[report] = 0;
 		return result;
 	}
 	restored_stores[report] = (struct store_state){
