@@ -65,7 +65,6 @@ uint32_t kfsw_limits_interval_ms = CONFIG_KFSW_LIMITS_INTERVAL_MS;
  */
 static K_MUTEX_DEFINE(rules_lock);
 static struct kfsw_limits_rule rules[CONFIG_KFSW_LIMITS_MAX_RULES];
-static struct kfsw_limits_rule staged[CONFIG_KFSW_LIMITS_MAX_RULES];
 static size_t rule_count;
 #if CONFIG_KFSW_PARAM_CSP
 #define LIMITS_REMOTE_GROUP_MAX 16U
@@ -77,12 +76,22 @@ static size_t rule_count;
  */
 #define LIMITS_REMOTE_BUDGET_MS 5000U
 #define LIMITS_REMOTE_MIN_MS 10U
-static const char *names[LIMITS_REMOTE_GROUP_MAX];
-static size_t members[LIMITS_REMOTE_GROUP_MAX];
-static struct kfsw_param_value values[LIMITS_REMOTE_GROUP_MAX];
-static bool done[CONFIG_KFSW_LIMITS_MAX_RULES];
 static size_t remote_resume;
 #endif
+/* rules_lock serializes file loads and sweeps. Only the active rules and
+ * the resume position must survive a failed reload.
+ */
+static union {
+	struct kfsw_limits_rule staged[CONFIG_KFSW_LIMITS_MAX_RULES];
+#if CONFIG_KFSW_PARAM_CSP
+	struct {
+		const char *names[LIMITS_REMOTE_GROUP_MAX];
+		size_t members[LIMITS_REMOTE_GROUP_MAX];
+		struct kfsw_param_value values[LIMITS_REMOTE_GROUP_MAX];
+		bool done[CONFIG_KFSW_LIMITS_MAX_RULES];
+	} sweep;
+#endif
+} limits_scratch;
 static char line[LIMITS_LINE_BYTES];
 
 static K_MUTEX_DEFINE(state_lock);
@@ -510,7 +519,7 @@ static int read_line(struct fs_file_t *file, size_t *bytes, bool *at_end, bool *
 	return 0;
 }
 
-/* Parse the whole file into staged[]. Returns -EINVAL with a reason for a bad
+/* Stage the whole file. Returns -EINVAL with a reason for a bad
  * line, or another negative errno for a read that failed.
  */
 static int parse_file(struct fs_file_t *file, size_t *count, uint16_t *error_line,
@@ -540,16 +549,16 @@ static int parse_file(struct fs_file_t *file, size_t *count, uint16_t *error_lin
 		}
 		if (too_long) {
 			*reason = "line is too long";
-		} else if (*count == ARRAY_SIZE(staged)) {
+		} else if (*count == ARRAY_SIZE(limits_scratch.staged)) {
 			*reason = "more rules than this build holds";
 		} else {
-			*reason = parse_line(text, &staged[*count]);
+			*reason = parse_line(text, &limits_scratch.staged[*count]);
 		}
 		if (*reason != NULL) {
 			*error_line = number;
 			return -EINVAL;
 		}
-		staged[*count].index = (uint8_t)*count;
+		limits_scratch.staged[*count].index = (uint8_t)*count;
 		(*count)++;
 	}
 	return 0;
@@ -582,7 +591,7 @@ int kfsw_limits_load(const char *name)
 		(void)fs_close(&file);
 	}
 	if (result == 0) {
-		memcpy(rules, staged, count * sizeof(rules[0]));
+		memcpy(rules, limits_scratch.staged, count * sizeof(rules[0]));
 		rule_count = count;
 #if CONFIG_KFSW_PARAM_CSP
 		remote_resume = 0U;
@@ -713,12 +722,13 @@ static size_t pending_groups(void)
 	size_t groups = 0U;
 
 	for (size_t i = 0U; i < rule_count; i++) {
-		if (done[i]) {
+		if (limits_scratch.sweep.done[i]) {
 			continue;
 		}
 		size_t preceding = 0U;
 		for (size_t j = 0U; j < i; j++) {
-			if (!done[j] && (rules[j].read_node == rules[i].read_node)) {
+			if (!limits_scratch.sweep.done[j] &&
+			    (rules[j].read_node == rules[i].read_node)) {
 				preceding++;
 			}
 		}
@@ -747,8 +757,9 @@ static void read_group(uint16_t node, size_t count, int64_t deadline)
 	bool failed = false;
 
 	while (at < count) {
-		int result =
-			kfsw_param_remote_get_many_until(node, &names[at], span, values, deadline);
+		int result = kfsw_param_remote_get_many_until(node, &limits_scratch.sweep.names[at],
+							      span, limits_scratch.sweep.values,
+							      deadline);
 
 		if (is_about_a_name(result) && (span > 1U)) {
 			suspect_end = at + span;
@@ -759,7 +770,8 @@ static void read_group(uint16_t node, size_t count, int64_t deadline)
 			failed = true;
 			suspect_end = 0U;
 			kfsw_log_warning("Limits: cannot read node %u, %u rules from %s (%d)", node,
-					 (unsigned int)span, names[at], result);
+					 (unsigned int)span, limits_scratch.sweep.names[at],
+					 result);
 			k_mutex_lock(&state_lock, K_FOREVER);
 			for (size_t i = 0U; i < span; i++) {
 				saturating_increment(&state.failures);
@@ -768,12 +780,13 @@ static void read_group(uint16_t node, size_t count, int64_t deadline)
 			k_mutex_unlock(&state_lock);
 		}
 		for (size_t i = 0U; i < span; i++) {
-			struct kfsw_limits_rule *rule = &rules[members[at + i]];
+			struct kfsw_limits_rule *rule =
+				&rules[limits_scratch.sweep.members[at + i]];
 
 			if (result != 0) {
 				rule->streak = 0U;
 			} else {
-				apply_remote_reading(rule, &values[i]);
+				apply_remote_reading(rule, &limits_scratch.sweep.values[i]);
 			}
 		}
 		at += span;
@@ -805,7 +818,7 @@ static size_t evaluate_remote(void)
 		size_t first = remote_resume;
 		size_t count = 0U;
 
-		while (done[first]) {
+		while (limits_scratch.sweep.done[first]) {
 			first = (first + 1U) % rule_count;
 		}
 		remote_resume = first;
@@ -814,13 +827,14 @@ static size_t evaluate_remote(void)
 			break;
 		}
 		uint16_t node = rules[first].read_node;
-		for (size_t i = 0U; (i < rule_count) && (count < ARRAY_SIZE(names)); i++) {
+		for (size_t i = 0U;
+		     (i < rule_count) && (count < ARRAY_SIZE(limits_scratch.sweep.names)); i++) {
 			size_t index = (first + i) % rule_count;
 
-			if (!done[index] && (rules[index].read_node == node)) {
-				names[count] = rules[index].parameter;
-				members[count++] = index;
-				done[index] = true;
+			if (!limits_scratch.sweep.done[index] && (rules[index].read_node == node)) {
+				limits_scratch.sweep.names[count] = rules[index].parameter;
+				limits_scratch.sweep.members[count++] = index;
+				limits_scratch.sweep.done[index] = true;
 			}
 		}
 		int64_t share = MAX(left / (int64_t)groups, LIMITS_REMOTE_MIN_MS);
@@ -846,7 +860,7 @@ int kfsw_limits_sweep(void)
 	}
 	for (size_t index = 0U; index < rule_count; index++) {
 #if CONFIG_KFSW_PARAM_CSP
-		done[index] = (rules[index].read_node == 0U);
+		limits_scratch.sweep.done[index] = (rules[index].read_node == 0U);
 #endif
 		if (rules[index].read_node == 0U) {
 			evaluate(&rules[index]);

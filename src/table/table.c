@@ -71,10 +71,15 @@ static K_MUTEX_DEFINE(table_lock);
  * then this one, so nothing may wait for another lock while holding it.
  */
 static K_MUTEX_DEFINE(status_lock);
-static uint8_t image[KFSW_TABLE_MAX_BYTES];
+/* Under table_lock, examine() copies all values out of the image before
+ * a load needs the previous values. The last successful undo stays separate.
+ */
+static union {
+	uint8_t image[KFSW_TABLE_MAX_BYTES];
+	struct saved_value pending[KFSW_TABLE_MAX_ENTRIES];
+} table_scratch;
 static struct saved_value saved[KFSW_TABLE_MAX_ENTRIES];
 static uint16_t saved_count;
-static struct saved_value pending[KFSW_TABLE_MAX_ENTRIES];
 /* Filled by a load's check pass and applied by the pass after it, so nothing is
  * written until every entry has been accepted. */
 static struct kfsw_param_value decoded[KFSW_TABLE_MAX_ENTRIES];
@@ -142,7 +147,7 @@ static int read_image(const char *path, size_t *size)
 	if (entry.size < KFSW_TABLE_HEADER_SIZE) {
 		return -EBADMSG;
 	}
-	if (entry.size > (size_t)sizeof(image)) {
+	if (entry.size > sizeof(table_scratch.image)) {
 		return -EFBIG;
 	}
 
@@ -151,7 +156,7 @@ static int read_image(const char *path, size_t *size)
 	if (result != 0) {
 		return result;
 	}
-	result = read_all(&file, image, (size_t)entry.size);
+	result = read_all(&file, table_scratch.image, (size_t)entry.size);
 	close_result = fs_close(&file);
 	if (result == 0) {
 		result = close_result;
@@ -164,6 +169,7 @@ static int read_image(const char *path, size_t *size)
 
 static int validate_header(size_t size, uint16_t *entry_count, uint8_t *table)
 {
+	uint8_t *const image = table_scratch.image;
 	uint32_t expected_crc;
 	uint32_t actual_crc;
 	uint32_t payload_size;
@@ -202,6 +208,8 @@ static int validate_header(size_t size, uint16_t *entry_count, uint8_t *table)
 
 static int next_entry(size_t size, size_t *offset, struct file_entry *entry)
 {
+	const uint8_t *const image = table_scratch.image;
+
 	if ((*offset + KFSW_TABLE_ENTRY_HEADER_SIZE) > size) {
 		return -EBADMSG;
 	}
@@ -373,8 +381,9 @@ int kfsw_table_load(const char *path, struct kfsw_table_report *report)
 		goto out;
 	}
 	for (uint16_t index = 0U; index < local.entries; index++) {
-		pending[index].id = entries[index]->info.id;
-		result = kfsw_param_read_stored_entry(entries[index], &pending[index].value);
+		table_scratch.pending[index].id = entries[index]->info.id;
+		result = kfsw_param_read_stored_entry(entries[index],
+						      &table_scratch.pending[index].value);
 		if (result != 0) {
 			local.failed_entry = index + 1U;
 			local.failed_offset = entries[index]->info.offset;
@@ -389,7 +398,7 @@ int kfsw_table_load(const char *path, struct kfsw_table_report *report)
 			goto out;
 		}
 	}
-	memcpy(saved, pending, local.entries * sizeof(saved[0]));
+	memcpy(saved, table_scratch.pending, local.entries * sizeof(saved[0]));
 	saved_count = local.entries;
 	k_mutex_lock(&status_lock, K_FOREVER);
 	status.state = KFSW_TABLE_LOADED;
@@ -509,6 +518,7 @@ static bool has_multiple_writable(uint8_t table)
 int kfsw_table_dump_with_report(uint8_t table, const char *path,
 				struct kfsw_table_dump_report *report)
 {
+	uint8_t *const image = table_scratch.image;
 	char temporary_path[KFSW_TABLE_PATH_SIZE + sizeof(KFSW_TABLE_TEMPORARY_SUFFIX)];
 	size_t offset = KFSW_TABLE_HEADER_SIZE;
 	uint16_t written_entries = 0U;
@@ -559,7 +569,8 @@ int kfsw_table_dump_with_report(uint8_t table, const char *path,
 
 		result = kfsw_param_wire_encode(
 			entry, &image[offset + KFSW_TABLE_ENTRY_HEADER_SIZE],
-			sizeof(image) - offset - KFSW_TABLE_ENTRY_HEADER_SIZE, &value_bytes);
+			sizeof(table_scratch.image) - offset - KFSW_TABLE_ENTRY_HEADER_SIZE,
+			&value_bytes);
 		if (result != 0) {
 			break;
 		}
