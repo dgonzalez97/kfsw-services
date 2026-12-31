@@ -21,7 +21,7 @@ int kfsw_boot_budget_set_max(uint8_t maximum);
 int kfsw_boot_budget_refill(void);
 /**
  * Refill a spent budget after a stable run; -EBUSY during recovery. Returns -EAGAIN
- * after a ground watchdog reset until the ground feeds it again.
+ * while the ground watchdog is armed and has had no feed since this start.
  */
 int kfsw_boot_budget_mark_stable(void);
 /**

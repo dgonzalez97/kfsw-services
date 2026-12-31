@@ -54,11 +54,10 @@ config KFSW_BOOT_BUDGET_STABLE_S
 	help
 	  Refill the budget once the image has run this long. With
 	  KFSW_HEALTH the window must also pass with supervision running and
-	  no deadline fault, or the check waits for another whole window. The
-	  budget then counts startups that never became stable, not every
-	  reset of a healthy image. After a ground watchdog reset the refill
-	  also waits for a ground feed. 0 leaves refills to an update and to the
-	  ground.
+	  no deadline fault, or the check waits for another whole window. While
+	  the ground watchdog is armed the refill also waits for a feed in this
+	  run, so every restart without contact counts, whatever caused it. 0
+	  leaves refills to an update and to the ground.
 
 config KFSW_BOOT_CONFIRM_AT_START
 	bool "Confirm the running image once it has started"

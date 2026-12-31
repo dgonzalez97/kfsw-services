@@ -5,8 +5,7 @@
 
 #include <kfsw/platform/boot_store.h>
 #include <kfsw/services/boot_budget.h>
-#if CONFIG_KFSW_LASTWORDS && CONFIG_KFSW_GNDWDT
-#include <kfsw/services/boot.h>
+#if CONFIG_KFSW_GNDWDT
 #include <kfsw/services/gndwdt.h>
 #endif
 #if CONFIG_KFSW_HEALTH
@@ -156,14 +155,14 @@ int kfsw_boot_budget_refill(void)
 	return result;
 }
 
-/* The ground watchdog ended the last run and nobody has fed it in this one. */
+/* The ground watchdog is armed and nobody has fed it since this start. Why the
+   last run ended does not matter: a power cut must not hide a lost node. */
 static bool ground_still_silent(void)
 {
-#if CONFIG_KFSW_LASTWORDS && CONFIG_KFSW_GNDWDT
+#if CONFIG_KFSW_GNDWDT
 	struct kfsw_gndwdt_status status;
 
-	return kfsw_boot_get_lastwords()->reason == KFSW_LASTWORDS_GNDWDT &&
-	       kfsw_gndwdt_get_status(&status) == 0 && status.running && status.enabled &&
+	return kfsw_gndwdt_get_status(&status) == 0 && status.running && status.enabled &&
 	       status.contacts == 0U;
 #else
 	return false;
