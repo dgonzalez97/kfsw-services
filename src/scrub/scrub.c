@@ -125,10 +125,12 @@ static int image_length(const struct flash_area *area, uint32_t offset, uint32_t
 	if (header_size == 0U || image_size == 0U) {
 		return -ENOENT;
 	}
-	*length = header_size + image_size;
-	if (*length > (area->fa_size - offset)) {
+	/* Compared apart, because the sum of two damaged sizes can wrap. */
+	if (header_size > (area->fa_size - offset) ||
+	    image_size > (area->fa_size - offset - header_size)) {
 		return -ENOENT;
 	}
+	*length = header_size + image_size;
 	return 0;
 }
 
