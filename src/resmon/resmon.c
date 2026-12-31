@@ -19,6 +19,9 @@
  */
 #define KFSW_RESMON_PERCENT_MIN 1U
 
+/* Threads remembered at the alert level, one bit each in a sweep. */
+#define ALERTED_MAX 32U
+
 /* What one walk of the thread list found. */
 struct sweep {
 	/* The busiest thread, by percentage used. */
@@ -31,6 +34,12 @@ struct sweep {
 	uint32_t tightest_unused_bytes;
 	uint32_t tightest_stack_bytes;
 	uint32_t alert_percent;
+	/* The busiest thread that was not at the alert level in the last sweep. */
+	const struct k_thread *crossed;
+	uint32_t crossed_percent;
+	uint32_t crossed_unused_bytes;
+	/* Entries of alerted[] seen at the alert level again. */
+	uint32_t still_alerted;
 	uint16_t threads;
 	uint16_t unmeasured;
 	uint16_t over_alert;
@@ -40,13 +49,44 @@ static K_MUTEX_DEFINE(resmon_lock);
 static struct kfsw_resmon_status resmon_state = {
 	.alert_percent = CONFIG_KFSW_RESMON_ALERT_PERCENT,
 };
+/* One sweep at a time. Taken before resmon_lock; guards alerted[]. */
+static K_MUTEX_DEFINE(sweep_lock);
 /* Threads at the alert level in the last sweep. A stack's high-water mark never
- * falls, so a plain flag would hide every thread after the first.
+ * falls, so a plain flag would hide every thread after the first, and a count
+ * could not tell which one is new.
  */
-static uint16_t threads_over_alert;
+static const struct k_thread *alerted[ALERTED_MAX];
 
 static void resmon_work_handler(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(resmon_work, resmon_work_handler);
+
+static void note_alert(struct sweep *sweep, const struct k_thread *thread, uint32_t used_percent,
+		       uint32_t unused_bytes)
+{
+	size_t slot = ALERTED_MAX;
+
+	sweep->over_alert++;
+	for (size_t index = 0U; index < ALERTED_MAX; index++) {
+		if (alerted[index] == thread) {
+			sweep->still_alerted |= BIT(index);
+			return;
+		}
+		if ((alerted[index] == NULL) && (slot == ALERTED_MAX)) {
+			slot = index;
+		}
+	}
+	if (slot == ALERTED_MAX) {
+		/* Not remembered, so reporting it would repeat every sweep. */
+		return;
+	}
+	alerted[slot] = thread;
+	sweep->still_alerted |= BIT(slot);
+	if ((sweep->crossed == NULL) || (used_percent > sweep->crossed_percent)) {
+		sweep->crossed = thread;
+		sweep->crossed_percent = used_percent;
+		sweep->crossed_unused_bytes = unused_bytes;
+	}
+}
 
 static void visit_thread(const struct k_thread *thread, void *user_data)
 {
@@ -81,7 +121,7 @@ static void visit_thread(const struct k_thread *thread, void *user_data)
 		sweep->tightest = thread;
 	}
 	if (used_percent >= sweep->alert_percent) {
-		sweep->over_alert++;
+		note_alert(sweep, thread, used_percent, (uint32_t)MIN(unused, (size_t)UINT32_MAX));
 	}
 	sweep->threads++;
 }
@@ -105,19 +145,29 @@ int kfsw_resmon_sample(void)
 {
 	struct sweep sweep = {0};
 	char name[KFSW_RESMON_NAME_SIZE];
-	bool crossed = false;
+	char crossed_name[KFSW_RESMON_NAME_SIZE];
+	bool crossed;
 
+	k_mutex_lock(&sweep_lock, K_FOREVER);
 	k_mutex_lock(&resmon_lock, K_FOREVER);
 	sweep.alert_percent = resmon_state.alert_percent;
 	k_mutex_unlock(&resmon_lock);
 
 	k_thread_foreach_unlocked(visit_thread, &sweep);
 
+	for (size_t index = 0U; index < ALERTED_MAX; index++) {
+		if ((sweep.still_alerted & BIT(index)) == 0U) {
+			alerted[index] = NULL;
+		}
+	}
 	if (sweep.threads == 0U) {
+		k_mutex_unlock(&sweep_lock);
 		return -ENODATA;
 	}
 
 	copy_thread_name(name, sweep.thread);
+	copy_thread_name(crossed_name, sweep.crossed);
+	crossed = (sweep.crossed != NULL);
 
 	k_mutex_lock(&resmon_lock, K_FOREVER);
 	if (resmon_state.sweeps < UINT32_MAX) {
@@ -142,29 +192,26 @@ int kfsw_resmon_sample(void)
 		resmon_state.worst_thread[KFSW_RESMON_NAME_SIZE - 1U] = '\0';
 	}
 
-	/* A threshold changed during the sweep is judged by the next one. */
-	if (sweep.alert_percent == resmon_state.alert_percent) {
-		crossed = sweep.over_alert > threads_over_alert;
-		threads_over_alert = sweep.over_alert;
-		if (crossed && (resmon_state.alerts < UINT32_MAX)) {
-			resmon_state.alerts++;
-		}
+	if (crossed && (resmon_state.alerts < UINT32_MAX)) {
+		resmon_state.alerts++;
 	}
 	k_mutex_unlock(&resmon_lock);
+	k_mutex_unlock(&sweep_lock);
 
 	if (crossed) {
 		kfsw_log_write_evidence(KFSW_LOG_MODULE, 2U, KFSW_LOG_FAULT,
 					"Resource monitor: %s is at %u%% of its stack, %u bytes "
 					"left; %u threads over "
 					"%u%%",
-					name, sweep.used_percent, sweep.unused_bytes,
-					sweep.over_alert, sweep.alert_percent);
+					crossed_name, sweep.crossed_percent,
+					sweep.crossed_unused_bytes, sweep.over_alert,
+					sweep.alert_percent);
 #if CONFIG_KFSW_EVENT
 		{
 			uint8_t payload[5];
 
-			payload[0] = (uint8_t)MIN(sweep.used_percent, 100U);
-			sys_put_be32(sweep.unused_bytes, &payload[1]);
+			payload[0] = (uint8_t)MIN(sweep.crossed_percent, 100U);
+			sys_put_be32(sweep.crossed_unused_bytes, &payload[1]);
 			kfsw_event_emit(KFSW_EVENT_SOURCE_RESMON, KFSW_EVENT_RESMON_LOW_STACK,
 					KFSW_EVENT_WARNING, payload, sizeof(payload));
 		}
@@ -237,10 +284,12 @@ int kfsw_resmon_set_alert_percent(uint32_t percent)
 		return -ERANGE;
 	}
 
+	k_mutex_lock(&sweep_lock, K_FOREVER);
 	k_mutex_lock(&resmon_lock, K_FOREVER);
 	resmon_state.alert_percent = percent;
-	/* A new threshold decides its own crossing on the next sweep. */
-	threads_over_alert = 0U;
 	k_mutex_unlock(&resmon_lock);
+	/* A new threshold decides its own crossing on the next sweep. */
+	memset(alerted, 0, sizeof(alerted));
+	k_mutex_unlock(&sweep_lock);
 	return 0;
 }
