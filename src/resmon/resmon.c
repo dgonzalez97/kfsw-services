@@ -34,7 +34,7 @@ struct sweep {
 	uint32_t tightest_unused_bytes;
 	uint32_t tightest_stack_bytes;
 	uint32_t alert_percent;
-	/* The busiest thread that was not at the alert level in the last sweep. */
+	/* The busiest thread at the alert level that has not been reported. */
 	const struct k_thread *crossed;
 	uint32_t crossed_percent;
 	uint32_t crossed_unused_bytes;
@@ -51,7 +51,7 @@ static struct kfsw_resmon_status resmon_state = {
 };
 /* One sweep at a time. Taken before resmon_lock; guards alerted[]. */
 static K_MUTEX_DEFINE(sweep_lock);
-/* Threads at the alert level in the last sweep. A stack's high-water mark never
+/* Threads reported at the alert level and still there. A stack's high-water mark never
  * falls, so a plain flag would hide every thread after the first, and a count
  * could not tell which one is new.
  */
@@ -63,24 +63,13 @@ K_WORK_DELAYABLE_DEFINE(resmon_work, resmon_work_handler);
 static void note_alert(struct sweep *sweep, const struct k_thread *thread, uint32_t used_percent,
 		       uint32_t unused_bytes)
 {
-	size_t slot = ALERTED_MAX;
-
 	sweep->over_alert++;
 	for (size_t index = 0U; index < ALERTED_MAX; index++) {
 		if (alerted[index] == thread) {
 			sweep->still_alerted |= BIT(index);
 			return;
 		}
-		if ((alerted[index] == NULL) && (slot == ALERTED_MAX)) {
-			slot = index;
-		}
 	}
-	if (slot == ALERTED_MAX) {
-		/* Not remembered, so reporting it would repeat every sweep. */
-		return;
-	}
-	alerted[slot] = thread;
-	sweep->still_alerted |= BIT(slot);
 	if ((sweep->crossed == NULL) || (used_percent > sweep->crossed_percent)) {
 		sweep->crossed = thread;
 		sweep->crossed_percent = used_percent;
@@ -144,6 +133,7 @@ static void copy_thread_name(char *destination, const struct k_thread *thread)
 int kfsw_resmon_sample(void)
 {
 	struct sweep sweep = {0};
+	size_t slot = ALERTED_MAX;
 	char name[KFSW_RESMON_NAME_SIZE];
 	char crossed_name[KFSW_RESMON_NAME_SIZE];
 	bool crossed;
@@ -158,7 +148,17 @@ int kfsw_resmon_sample(void)
 	for (size_t index = 0U; index < ALERTED_MAX; index++) {
 		if ((sweep.still_alerted & BIT(index)) == 0U) {
 			alerted[index] = NULL;
+			slot = MIN(slot, index);
 		}
+	}
+	/* One event names one thread. Any other new one is still unknown here, so
+	 * the next sweep reports it.
+	 */
+	if (slot == ALERTED_MAX) {
+		/* Not remembered, so reporting it would repeat every sweep. */
+		sweep.crossed = NULL;
+	} else if (sweep.crossed != NULL) {
+		alerted[slot] = sweep.crossed;
 	}
 	if (sweep.threads == 0U) {
 		k_mutex_unlock(&sweep_lock);
