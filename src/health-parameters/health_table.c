@@ -76,9 +76,14 @@ static void apply_interval(const union kfsw_param_scalar *value)
 	(void)kfsw_health_set_interval_ms(value->u16);
 }
 
+static int validate_kiss_tx_action(const union kfsw_param_scalar *value)
+{
+	return (value->u8 > KFSW_HEALTH_KISS_TX_STOP_FEED) ? -ERANGE : 0;
+}
+
 #if CONFIG_KFSW_HEALTH_SLOTS
 /* The parameters the table carried before the slots, and two per slot. */
-#define HEALTH_AGGREGATES 7U
+#define HEALTH_AGGREGATES 8U
 #define HEALTH_PER_SLOT 2U
 #define HEALTH_PARAMETERS_MAX (KFSW_PARAM_TABLE_WIRE_MAX / KFSW_PARAM_WIRE_BYTES)
 #define HEALTH_SLOT_MAX ((HEALTH_PARAMETERS_MAX - HEALTH_AGGREGATES) / HEALTH_PER_SLOT)
@@ -96,11 +101,11 @@ static void apply_interval(const union kfsw_param_scalar *value)
 #define HEALTH_SLOT_PARAMETERS (HEALTH_PER_SLOT * HEALTH_SLOT_COUNT)
 
 BUILD_ASSERT(HEALTH_SLOT_COUNT <= HEALTH_SLOT_MAX,
-	     "table 31 carries at most 14 health slots on a 4800 baud link");
+	     "table 31 carries at most 13 health slots on a 4800 baud link");
 
 #define HEALTH_SLOT_CHECKS(slot, index)                                                            \
 	BUILD_ASSERT(sizeof(#slot) <= KFSW_HEALTH_NAME_SIZE, "a health slot name is too long");    \
-	BUILD_ASSERT((index) < HEALTH_SLOT_MAX, "a health slot index is 0 to 13");
+	BUILD_ASSERT((index) < HEALTH_SLOT_MAX, "a health slot index is 0 to 12");
 
 KFSW_HEALTH_SLOTS(HEALTH_SLOT_CHECKS)
 
@@ -256,6 +261,17 @@ static const struct kfsw_param_definition health_param_definitions[] = {
 		.description = "Components currently watched",
 		.value = &health_count,
 		.sample = sample_count,
+	},
+	{
+		.offset = 0x1dU,
+		.type = KFSW_PARAM_U8,
+		.flags = KFSW_PARAM_FLAG_PERSISTENT | KFSW_PARAM_FLAG_LIVE |
+			 KFSW_PARAM_FLAG_ACTIVATION,
+		.name = "health_kiss_tx_action",
+		.description = "KISS link stopped sending: 0 report, 1 stop the watchdog feed",
+		.value = &kfsw_health_kiss_tx_action,
+		.default_value = {.u8 = KFSW_HEALTH_KISS_TX_REPORT},
+		.validate = validate_kiss_tx_action,
 	},
 #if CONFIG_KFSW_HEALTH_SLOTS
 	KFSW_HEALTH_SLOTS(HEALTH_SLOT_ROWS)

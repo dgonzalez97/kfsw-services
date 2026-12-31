@@ -34,7 +34,20 @@ extern "C" {
 enum kfsw_health_event {
 	/** A watched component missed its deadline; the watchdog is withheld. */
 	KFSW_EVENT_HEALTH_FAULT = 1,
+	/** An interrupt-driven KISS link stopped sending until reboot. The payload is its name. */
+	KFSW_EVENT_HEALTH_KISS_TX_STOPPED = 2,
 };
+
+/** What health does when an interrupt-driven KISS link stopped sending. */
+enum kfsw_health_kiss_tx_action {
+	/** Only the event and the telemetry. */
+	KFSW_HEALTH_KISS_TX_REPORT = 0,
+	/** The `kiss` component stops reporting, so the watchdog resets the node. */
+	KFSW_HEALTH_KISS_TX_STOP_FEED = 1,
+};
+
+/** One of @ref kfsw_health_kiss_tx_action. Backs `health_kiss_tx_action`. */
+extern uint8_t kfsw_health_kiss_tx_action;
 
 /** Current health state. */
 enum kfsw_health_state {

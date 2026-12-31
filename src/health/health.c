@@ -34,6 +34,7 @@ struct health_entry {
 
 /* Set at runtime because it depends on the watchdog timeout. */
 static uint32_t health_interval_ms = CONFIG_KFSW_HEALTH_INTERVAL_MS;
+uint8_t kfsw_health_kiss_tx_action = KFSW_HEALTH_KISS_TX_REPORT;
 
 static K_MUTEX_DEFINE(health_lock);
 static struct health_entry health_entries[KFSW_HEALTH_MAX_COMPONENTS];
