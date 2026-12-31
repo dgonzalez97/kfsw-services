@@ -417,6 +417,90 @@ static int push_allowed(csp_packet_t *packet)
 	return 0;
 }
 
+/* Read past one value that is a scalar or a flat array of scalars. */
+static bool skip_flat_value(mpack_reader_t *reader)
+{
+	uint32_t left = 1U;
+	bool in_array = false;
+
+	while (left-- != 0U) {
+		mpack_tag_t tag = mpack_read_tag(reader);
+
+		if (mpack_reader_error(reader) != mpack_ok) {
+			return false;
+		}
+		switch (tag.type) {
+		case mpack_type_array:
+			if (in_array) {
+				return false;
+			}
+			in_array = true;
+			left = tag.v.n;
+			break;
+		case mpack_type_str:
+			mpack_skip_bytes(reader, tag.v.l);
+			mpack_done_str(reader);
+			break;
+		case mpack_type_bin:
+			mpack_skip_bytes(reader, tag.v.l);
+			mpack_done_bin(reader);
+			break;
+		case mpack_type_map:
+			return false;
+		default:
+			break;
+		}
+	}
+	if (in_array) {
+		mpack_done_array(reader);
+	}
+	return mpack_reader_error(reader) == mpack_ok;
+}
+
+/*
+ * libparam trusts a pull request. A first identifier without a node, or a cut
+ * one, makes it look up whatever was on the stack, and it skips the values of
+ * an acknowledged pull with one call per nesting level: a packet of nested
+ * arrays goes deeper than the worker's stack.
+ */
+static bool pull_allowed(csp_packet_t *packet)
+{
+	int version = (packet->data[0] == PARAM_PULL_REQUEST_V2) ? 2 : 1;
+	param_queue_t queue = {0};
+	mpack_reader_t reader;
+	bool first = true;
+
+	param_queue_init(&queue, &packet->data[2], packet->length - 2, packet->length - 2,
+			 PARAM_QUEUE_TYPE_SET, version);
+	mpack_reader_init_data(&reader, queue.buffer, queue.used);
+	while (reader.data < reader.end) {
+		csp_timestamp_t timestamp = {0};
+		int offset = -1;
+		int node = 0;
+		int id = 0;
+
+		if ((version == 2) && first) {
+			mpack_reader_t peek = reader;
+			uint16_t header = be16toh(mpack_expect_u16(&peek));
+
+			if ((mpack_reader_error(&peek) != mpack_ok) || ((header & BIT(14)) == 0U)) {
+				return false;
+			}
+		}
+		first = false;
+		param_deserialize_id(&reader, &id, &node, &timestamp, &offset, &queue);
+		if (mpack_reader_error(&reader) != mpack_ok) {
+			return false;
+		}
+		/* Only a parameter it finds has a value to skip. */
+		if ((packet->data[1] == 1U) && (param_list_find_id(node, id) != NULL) &&
+		    !skip_flat_value(&reader)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 BUILD_ASSERT(CONFIG_KFSW_PARAM_VALUE_PRIORITY > CONFIG_KFSW_CSP_ROUTER_PRIORITY,
 	     "PARAM value worker must run below the CSP router");
 BUILD_ASSERT(CONFIG_KFSW_PARAM_VALUE_PRIORITY < CONFIG_NUM_PREEMPT_PRIORITIES,
@@ -449,6 +533,15 @@ static void serve_values(csp_packet_t *packet)
 	kfsw_param_table_lock();
 	int result = push_allowed(packet);
 
+	if ((result == 0) &&
+	    (packet->data[0] == PARAM_PULL_REQUEST || packet->data[0] == PARAM_PULL_REQUEST_V2) &&
+	    !pull_allowed(packet)) {
+		result = -EINVAL;
+	}
+	/* libparam would read a version 1 push as version 2 to send its values back. */
+	if (packet->data[0] == PARAM_PUSH_REQUEST) {
+		packet->data[1] &= (uint8_t)~PARAM_FLAG_PULLWITHACK;
+	}
 	if (result == 0) {
 		/* PUSH must apply against the state its validators inspected. */
 		if (is_pull_request(packet->data[0])) {
