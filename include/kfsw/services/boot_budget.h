@@ -19,7 +19,10 @@ int kfsw_boot_budget_set_left(uint8_t left);
 int kfsw_boot_budget_set_max(uint8_t maximum);
 /** Refill after installation. Returns store errors, or -EBUSY during recovery. */
 int kfsw_boot_budget_refill(void);
-/** Refill a spent budget after a stable run; -EBUSY during recovery. */
+/**
+ * Refill a spent budget after a stable run; -EBUSY during recovery. Returns -EAGAIN
+ * after a ground watchdog reset until the ground feeds it again.
+ */
 int kfsw_boot_budget_mark_stable(void);
 /**
  * Persist zero and latch recovery before scheduling reboot. Nonnegative scheduling

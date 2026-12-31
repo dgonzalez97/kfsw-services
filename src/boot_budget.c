@@ -5,6 +5,10 @@
 
 #include <kfsw/platform/boot_store.h>
 #include <kfsw/services/boot_budget.h>
+#if CONFIG_KFSW_LASTWORDS && CONFIG_KFSW_GNDWDT
+#include <kfsw/services/boot.h>
+#include <kfsw/services/gndwdt.h>
+#endif
 #if CONFIG_KFSW_HEALTH
 #include <kfsw/services/health.h>
 #endif
@@ -152,10 +156,27 @@ int kfsw_boot_budget_refill(void)
 	return result;
 }
 
+/* The ground watchdog ended the last run and nobody has fed it in this one. */
+static bool ground_still_silent(void)
+{
+#if CONFIG_KFSW_LASTWORDS && CONFIG_KFSW_GNDWDT
+	struct kfsw_gndwdt_status status;
+
+	return kfsw_boot_get_lastwords()->reason == KFSW_LASTWORDS_GNDWDT &&
+	       kfsw_gndwdt_get_status(&status) == 0 && status.running && status.enabled &&
+	       status.contacts == 0U;
+#else
+	return false;
+#endif
+}
+
 int kfsw_boot_budget_mark_stable(void)
 {
 	int result;
 
+	if (ground_still_silent()) {
+		return -EAGAIN;
+	}
 	k_mutex_lock(&budget_lock, K_FOREVER);
 	result = attempts_max == UINT8_MAX ? load_budget() : 0;
 	if (result == 0 && recovery_pending) {

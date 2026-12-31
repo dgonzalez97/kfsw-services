@@ -56,7 +56,8 @@ config KFSW_BOOT_BUDGET_STABLE_S
 	  KFSW_HEALTH the window must also pass with supervision running and
 	  no deadline fault, or the check waits for another whole window. The
 	  budget then counts startups that never became stable, not every
-	  reset of a healthy image. 0 leaves refills to an update and to the
+	  reset of a healthy image. After a ground watchdog reset the refill
+	  also waits for a ground feed. 0 leaves refills to an update and to the
 	  ground.
 
 config KFSW_BOOT_CONFIRM_AT_START

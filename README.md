@@ -116,7 +116,9 @@ snapshot, so restoring an old snapshot cannot hand back attempts already spent.
 At zero, MCUboot starts the recovery image in place and leaves the application
 image where it is. With `CONFIG_KFSW_BOOT_BUDGET`, a run that stays healthy for
 `CONFIG_KFSW_BOOT_BUDGET_STABLE_S` refills the count, so only startups that
-never became stable accumulate.
+never became stable accumulate. After a ground watchdog reset the refill also
+waits for a ground feed, so silent restarts accumulate and end in Golden. The
+reset note carries this: another kind of reset in between lets the run refill.
 
 The option depends on `!KFSW_GOLDEN_IMAGE`: recovery neither spends attempts
 nor runs the stable check. A node stays in recovery until the ground refills
