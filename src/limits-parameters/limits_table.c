@@ -157,7 +157,8 @@ static const struct kfsw_param_definition limits_param_definitions[] = {
 		.offset = 0x04U,
 		.type = KFSW_PARAM_U32,
 		.unit = "ms",
-		.flags = KFSW_PARAM_FLAG_PERSISTENT | KFSW_PARAM_FLAG_LIVE,
+		.flags = KFSW_PARAM_FLAG_PERSISTENT | KFSW_PARAM_FLAG_LIVE |
+			 KFSW_PARAM_FLAG_ACTIVATION,
 		.name = "limits_interval_ms",
 		.description = "Between periodic sweeps; 0 or 100 to 3600000",
 		.value = &kfsw_limits_interval_ms,
