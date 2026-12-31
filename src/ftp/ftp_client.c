@@ -721,9 +721,14 @@ int kfsw_ftp_get_ex(uint16_t node, const char *remote_path, const char *local_pa
 		result = kfsw_ftp_transfer_finish(&transfer, client_workspace.path,
 						  client_workspace.temporary_path, result);
 	}
-	/* A range partial must never be offered as a whole-file resume claim. */
+	/* A range partial must never be offered as a whole-file resume claim, so
+	 * nothing can continue one that failed.
+	 */
 	if (range_note_created) {
 		kfsw_ftp_partial_note_remove(client_workspace.path);
+		if (result != 0) {
+			(void)fs_unlink(client_workspace.temporary_path);
+		}
 	}
 	kfsw_ftp_link_close(&link);
 	if (result == 0) {
